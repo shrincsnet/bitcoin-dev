@@ -7,14 +7,18 @@
 #include <core_io.h>
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
+#include <crypto/shrincs.h>
 #include <key_io.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
+#include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/p2mr.h>
 #include <script/script_error.h>
+#include <script/sigcache.h>
 #include <script/solver.h>
 #include <streams.h>
+#include <test/data/p2mr_hybrid_secp256k1_vectors.json.h>
 #include <test/data/p2mr_script_vectors.json.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
@@ -98,6 +102,133 @@ BOOST_AUTO_TEST_CASE(script_vectors)
     BOOST_CHECK_GE(vectors.size(), 80U);
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(ecc, 20U);
+}
+
+// The vectors for other implementations of the key types with a secp256k1 part. They come
+// from contrib/p2mr/gen_hybrid_secp256k1_vectors.py: run it to make them again.
+BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
+{
+    UniValue file;
+    BOOST_REQUIRE(file.read(json_tests::p2mr_hybrid_secp256k1_vectors) && file.isObject());
+    const UniValue& keys{file["keys"]};
+    const auto secp256k1_pubkey{ParseHex(keys["secp256k1_pubkey"].get_str())};
+    const auto p521_pubkey{ParseHex(keys["p521_pubkey"].get_str())};
+    const auto shrincs_pubkey{ParseHex(keys["shrincs_pubkey"].get_str())};
+    // Public keys go strongest first.
+    std::vector<unsigned char> pqc_key{P2MR_PQC_KEY_HYBRID_SECP256K1};
+    pqc_key.insert(pqc_key.end(), shrincs_pubkey.begin(), shrincs_pubkey.end());
+    pqc_key.insert(pqc_key.end(), p521_pubkey.begin(), p521_pubkey.end());
+    pqc_key.insert(pqc_key.end(), secp256k1_pubkey.begin(), secp256k1_pubkey.end());
+    BOOST_CHECK_EQUAL(pqc_key.size(), P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE);
+    BOOST_CHECK_EQUAL(HexStr(pqc_key), keys["pqc_pubkey_0x07"].get_str());
+    std::vector<unsigned char> ecc_key{p521_pubkey};
+    ecc_key.insert(ecc_key.end(), secp256k1_pubkey.begin(), secp256k1_pubkey.end());
+    BOOST_CHECK_EQUAL(ecc_key.size(), P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE);
+    BOOST_CHECK_EQUAL(HexStr(ecc_key), keys["ecc_pubkey_98"].get_str());
+
+    SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
+    size_t valid{0};
+    for (const UniValue& vec : file["vectors"].getValues()) {
+        const std::string comment{vec["comment"].get_str()};
+        CMutableTransaction mtx;
+        BOOST_REQUIRE_MESSAGE(DecodeHexTx(mtx, vec["tx"].get_str()), comment);
+        const CTransaction tx{mtx};
+        CTxOut prevout;
+        SpanReader{ParseHex(vec["prevouts"][0].get_str())} >> prevout;
+        const auto error{OptionalString(vec["error"])};
+        valid += !error;
+
+        // The spend: as a consensus rule, as a standardness rule, and once the Tripwire is tripped.
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR) == error, comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR) == error, comment);
+        const bool is_ecc{vec["leaf_version"].getInt<int>() == P2MR_LEAF_ECC};
+        const auto disabled{ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED)};
+        BOOST_CHECK_MESSAGE(disabled == (is_ecc ? ScriptErrorString(SCRIPT_ERR_P2MR_ECC_DISABLED) : error), comment);
+        // With the signature cache: a second check gets its results from the cache.
+        for (int i = 0; i < 2; ++i) {
+            PrecomputedTransactionData txdata;
+            txdata.Init(tx, std::vector<CTxOut>{prevout});
+            ScriptError serror;
+            const bool ok{VerifyScript(tx.vin[0].scriptSig, prevout.scriptPubKey, &tx.vin[0].scriptWitness, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, CachingTransactionSignatureChecker{&tx, 0, prevout.nValue, /*storeIn=*/true, signature_cache, txdata}, &serror)};
+            BOOST_CHECK_MESSAGE(ok == !error, comment);
+        }
+
+        // The parts of the witness.
+        const auto& stack{tx.vin[0].scriptWitness.stack};
+        BOOST_REQUIRE_EQUAL(stack.size(), 3U);
+        const auto pubkey{ParseHex(vec["pubkey"].get_str())};
+        BOOST_CHECK(pubkey == (is_ecc ? ecc_key : pqc_key));
+        const CScript leaf_script{CScript{} << pubkey << OP_CHECKSIG};
+        BOOST_CHECK_EQUAL(HexStr(leaf_script), vec["leaf_script"].get_str());
+        BOOST_CHECK(std::ranges::equal(stack[1], leaf_script));
+        BOOST_CHECK_EQUAL(HexStr(stack[2]), vec["control_block"].get_str());
+        const uint256 leaf_hash{ComputeTapleafHash(is_ecc ? P2MR_LEAF_ECC : P2MR_LEAF_PQC, leaf_script)};
+        BOOST_CHECK_EQUAL(HexStr(leaf_hash), vec["leaf_hash"].get_str());
+        BOOST_CHECK_EQUAL(HexStr(ComputeP2MRMerkleRoot(stack[2], leaf_hash)), vec["merkle_root"].get_str());
+        BOOST_CHECK_EQUAL(HexStr(prevout.scriptPubKey), vec["script_pubkey"].get_str());
+
+        // The signature message, with the key_version of the key type.
+        const uint8_t hash_type{static_cast<uint8_t>(vec["hash_type"].getInt<int>())};
+        const uint8_t key_version{static_cast<uint8_t>(vec["key_version"].getInt<int>())};
+        BOOST_CHECK_EQUAL(key_version, is_ecc ? P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1 : P2MR_PQC_KEY_HYBRID_SECP256K1);
+        ScriptExecutionData execdata;
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        execdata.m_tapleaf_hash_init = true;
+        execdata.m_tapleaf_hash = leaf_hash;
+        execdata.m_codeseparator_pos_init = true;
+        execdata.m_codeseparator_pos = 0xFFFFFFFF;
+        PrecomputedTransactionData txdata;
+        txdata.Init(tx, std::vector<CTxOut>{prevout});
+        uint256 sighash;
+        BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, hash_type, is_ecc ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
+        BOOST_CHECK_EQUAL(HexStr(sighash), vec["sighash"].get_str());
+
+        // The signature is the parts, weakest first, then the hash type unless it is SIGHASH_DEFAULT.
+        const auto secp256k1_msg{ParseHex(vec["secp256k1_msg"].get_str())};
+        const auto secp256k1_sig{ParseHex(vec["secp256k1_sig"].get_str())};
+        const auto p521_msg{ParseHex(vec["p521_msg"].get_str())};
+        const auto p521_sig{ParseHex(vec["p521_sig"].get_str())};
+        const auto shrincs_msg{is_ecc ? std::vector<unsigned char>{} : ParseHex(vec["shrincs_msg"].get_str())};
+        const auto shrincs_sig{is_ecc ? std::vector<unsigned char>{} : ParseHex(vec["shrincs_sig"].get_str())};
+        std::vector<unsigned char> sig{secp256k1_sig};
+        sig.insert(sig.end(), p521_sig.begin(), p521_sig.end());
+        sig.insert(sig.end(), shrincs_sig.begin(), shrincs_sig.end());
+        if (hash_type != SIGHASH_DEFAULT) sig.push_back(hash_type);
+        BOOST_CHECK(stack[0] == sig);
+        BOOST_CHECK_EQUAL(HexStr(sig), vec["signature"].get_str());
+        // Each part is a valid signature of its message.
+        BOOST_CHECK(XOnlyPubKey{secp256k1_pubkey}.VerifySchnorr(uint256{secp256k1_msg}, secp256k1_sig));
+        BOOST_CHECK(p521::VerifySchnorr(p521_msg, p521_sig, p521_pubkey));
+        if (!is_ecc) BOOST_CHECK(shrincs::Verify(shrincs_msg, shrincs_sig, {}, shrincs_pubkey));
+        // In the valid vectors, the messages follow the chained rule.
+        if (!error) {
+            std::vector<unsigned char> msg{sighash.begin(), sighash.end()};
+            BOOST_CHECK(secp256k1_msg == msg);
+            msg.insert(msg.end(), secp256k1_sig.begin(), secp256k1_sig.end());
+            BOOST_CHECK(p521_msg == msg);
+            msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
+            if (!is_ecc) BOOST_CHECK(shrincs_msg == msg);
+        }
+    }
+    BOOST_CHECK_GE(valid, 4U);
+}
+
+BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
+{
+    // A P-521 signature in a hybrid signature signs more than the signature message, so
+    // the cache entry commits to the message and its size.
+    SignatureCache cache{DEFAULT_SIGNATURE_CACHE_BYTES};
+    const std::vector<unsigned char> sig(p521::SIGNATURE_SIZE, 1), pubkey(p521::PUBKEY_SIZE, 2);
+    std::vector<unsigned char> msg(32, 3);
+    uint256 entry32, entry96, entry96_other;
+    cache.ComputeEntryP521(entry32, msg, sig, pubkey);
+    msg.resize(96, 4);
+    cache.ComputeEntryP521(entry96, msg, sig, pubkey);
+    msg.back() = 5;
+    cache.ComputeEntryP521(entry96_other, msg, sig, pubkey);
+    BOOST_CHECK(entry32 != entry96);
+    BOOST_CHECK(entry96 != entry96_other);
 }
 
 BOOST_AUTO_TEST_CASE(address)

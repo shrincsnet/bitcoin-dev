@@ -212,8 +212,8 @@ enum class SigVersion
     WITNESS_V0 = 1,  //!< Witness v0 (P2WPKH and P2WSH); see BIP 141
     TAPROOT = 2,     //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, key path spending; see BIP 341
     TAPSCRIPT = 3,   //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, script path spending, leaf version 0xc0; see BIP 342
-    P2MR_PQC = 4,    //!< Witness v2 with 32-byte program (P2MR), leaf version 0xc2: tapscript with SHRINCS and hybrid SHRINCS+P-521 public keys
-    P2MR_ECC = 5,    //!< Witness v2 with 32-byte program (P2MR), leaf version 0xc4: tapscript with P-521 public keys
+    P2MR_PQC = 4,    //!< Witness v2 with 32-byte program (P2MR), leaf version 0xc2: tapscript with SHRINCS, SHRINCS+P-521 and SHRINCS+P-521+secp256k1 public keys
+    P2MR_ECC = 5,    //!< Witness v2 with 32-byte program (P2MR), leaf version 0xc4: tapscript with P-521 and P-521+secp256k1 public keys
 };
 
 struct ScriptExecutionData
@@ -264,30 +264,48 @@ inline constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + TAPROOT
 /**
  * The PQC leaf version of P2MR. Its scripts follow the rules of BIP 342 tapscript, with
  * these changes:
- *  - The first byte of a public key is its type. A P2MR_PQC_KEY_SHRINCS key is followed by
- *    a 48-byte SHRINCS public key. A P2MR_PQC_KEY_HYBRID key is followed by a 48-byte
- *    SHRINCS public key and a 66-byte x-only P-521 public key, and needs a signature of
- *    both. Keys of these types with any other size fail the script. Other types are
- *    unknown public key types, as in BIP 342.
+ *  - The first byte of a public key is its type, a bitmask of the schemes it holds:
+ *    0x01 SHRINCS, 0x02 P-521, 0x04 secp256k1. The rest of the key is the keys of these
+ *    schemes, strongest first:
+ *     - P2MR_PQC_KEY_SHRINCS (0x01): a 48-byte SHRINCS public key;
+ *     - P2MR_PQC_KEY_HYBRID (0x03): a 48-byte SHRINCS public key and a 66-byte x-only
+ *       P-521 public key;
+ *     - P2MR_PQC_KEY_HYBRID_SECP256K1 (0x07): a 48-byte SHRINCS public key, a 66-byte
+ *       x-only P-521 public key and a 32-byte BIP 340 x-only secp256k1 public key.
+ *    Keys of these types with any other size fail the script. Other types are unknown
+ *    public key types, as in BIP 342.
  *  - A signature ends in a hash type byte, which is not optional and not SIGHASH_DEFAULT.
  *    The signature message is the one of BIP 342, with the type of the public key as
- *    key_version. A SHRINCS signature signs it with an empty context.
- *  - A hybrid signature is a P-521 Schnorr signature of the signature message, followed by
- *    a SHRINCS signature of the signature message concatenated with that P-521 signature.
+ *    key_version. A SHRINCS signature signs with an empty context.
+ *  - A signature of a key of several schemes is the signatures of each, weakest first:
+ *    a 64-byte BIP 340 signature, then a 132-byte P-521 Schnorr signature, then a
+ *    SHRINCS signature, of those the key has. Each signs the signature message followed
+ *    by all the signatures before it, so that replacing the signature of a weak scheme
+ *    takes the keys of the stronger ones. All must be valid, and they are checked in
+ *    that order.
  *  - Stack elements and pushes can be up to MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE bytes.
  */
 inline constexpr uint8_t P2MR_LEAF_PQC = 0xc2;
 inline constexpr uint8_t P2MR_PQC_KEY_SHRINCS = 0x01;
 inline constexpr uint8_t P2MR_PQC_KEY_HYBRID = 0x03;
+inline constexpr uint8_t P2MR_PQC_KEY_HYBRID_SECP256K1 = 0x07;
 inline constexpr size_t P2MR_PQC_KEY_SHRINCS_SIZE = 1 + 48;
 inline constexpr size_t P2MR_PQC_KEY_HYBRID_SIZE = 1 + 48 + 66;
+inline constexpr size_t P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE = 1 + 48 + 66 + 32;
 inline constexpr unsigned int MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE = 6000;
 
 /**
  * The ECC leaf version of P2MR. Its scripts follow the rules of BIP 342 tapscript, with
- * Schnorr signatures over P-521 in place of BIP 340 ones: public keys are 66-byte x-only
- * P-521 keys and signatures are 132 bytes, or 133 bytes with a hash type. Keys of any
- * other size are unknown public key types, as in BIP 342.
+ * Schnorr signatures over P-521 in place of BIP 340 ones. As in BIP 342, the size of a
+ * public key is its type:
+ *  - A 66-byte key is an x-only P-521 public key. Its signatures are 132 bytes, or 133
+ *    bytes with a hash type, and key_version is 0.
+ *  - A 98-byte key is a 66-byte x-only P-521 public key followed by a 32-byte BIP 340
+ *    x-only secp256k1 public key. Its signatures are a 64-byte BIP 340 signature of the
+ *    signature message, then a 132-byte P-521 Schnorr signature of the signature message
+ *    followed by the BIP 340 signature: 196 bytes, or 197 bytes with a hash type. Both
+ *    must be valid, and key_version is P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1.
+ *  - Keys of any other size are unknown public key types, as in BIP 342.
  *
  * This leaf version has no post-quantum key types. It exists so that all spending with
  * elliptic curve signatures alone can be disabled at once, should P-521 be at risk:
@@ -295,6 +313,10 @@ inline constexpr unsigned int MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE = 6000;
  */
 inline constexpr uint8_t P2MR_LEAF_ECC = 0xc4;
 inline constexpr size_t P2MR_ECC_KEY_SIZE = 66;
+inline constexpr size_t P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE = 66 + 32;
+//! The key_version of the signature message for a 98-byte key: the bitmask of its schemes,
+//! P-521 (0x02) and secp256k1 (0x04), as the key types of the PQC leaf version are.
+inline constexpr uint8_t P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1 = 0x06;
 
 extern const HashWriter HASHER_TAPSIGHASH; //!< Hasher with tag "TapSighash" pre-fed to it.
 extern const HashWriter HASHER_TAPLEAF;    //!< Hasher with tag "TapLeaf" pre-fed to it.
@@ -384,7 +406,7 @@ protected:
     virtual bool VerifyECDSASignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const;
     virtual bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const;
     virtual bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const;
-    virtual bool VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
+    virtual bool VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const;
 
 public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(nullptr) {}

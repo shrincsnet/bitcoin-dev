@@ -64,10 +64,14 @@ void SignatureCache::ComputeEntryShrincs(uint256& entry, std::span<const unsigne
     hasher.Write(pubkey.data(), pubkey.size()).Write(msg_size, sizeof(msg_size)).Write(msg.data(), msg.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
-void SignatureCache::ComputeEntryP521(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
+void SignatureCache::ComputeEntryP521(uint256& entry, std::span<const unsigned char> msg, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
 {
+    // The message is the signature message, followed by a secp256k1 signature in a
+    // hybrid signature: its size comes first, as with SHRINCS.
     CSHA256 hasher = m_salted_hasher_p521;
-    hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
+    unsigned char msg_size[8];
+    WriteLE64(msg_size, msg.size());
+    hasher.Write(pubkey.data(), pubkey.size()).Write(msg_size, sizeof(msg_size)).Write(msg.data(), msg.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
 bool SignatureCache::Get(const uint256& entry, const bool erase)
@@ -115,12 +119,12 @@ bool CachingTransactionSignatureChecker::VerifyShrincsSignature(std::span<const 
     return true;
 }
 
-bool CachingTransactionSignatureChecker::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+bool CachingTransactionSignatureChecker::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
 {
     uint256 entry;
-    m_signature_cache.ComputeEntryP521(entry, sighash, sig, pubkey);
+    m_signature_cache.ComputeEntryP521(entry, msg, sig, pubkey);
     if (m_signature_cache.Get(entry, !store)) return true;
-    if (!TransactionSignatureChecker::VerifyP521SchnorrSignature(sig, pubkey, sighash)) return false;
+    if (!TransactionSignatureChecker::VerifyP521SchnorrSignature(sig, pubkey, msg)) return false;
     if (store) m_signature_cache.Set(entry);
     return true;
 }

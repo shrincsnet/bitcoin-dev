@@ -356,11 +356,21 @@ static bool EvalChecksigPreTapscript(const valtype& vchSig, const valtype& vchPu
     return true;
 }
 
+//! The size of a BIP 340 signature, without a hash type.
+static constexpr size_t SECP256K1_SCHNORR_SIGNATURE_SIZE{64};
+
 static_assert(P2MR_PQC_KEY_SHRINCS_SIZE == 1 + shrincs::PUBKEY_SIZE);
 static_assert(P2MR_PQC_KEY_HYBRID_SIZE == 1 + shrincs::PUBKEY_SIZE + p521::PUBKEY_SIZE);
-//! The largest signature, a hybrid one with its hash type byte, fits in a stack element.
-static_assert(p521::SIGNATURE_SIZE + shrincs::SIGNATURE_SIZE_MAX + 1 <= MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE);
+static_assert(P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE == 1 + shrincs::PUBKEY_SIZE + p521::PUBKEY_SIZE + XOnlyPubKey::size());
+//! The type of a PQC key is the bitmask of its schemes.
+static_assert(P2MR_PQC_KEY_HYBRID == (P2MR_PQC_KEY_SHRINCS | 0x02));
+static_assert(P2MR_PQC_KEY_HYBRID_SECP256K1 == (P2MR_PQC_KEY_HYBRID | 0x04));
+//! The largest signature, a SHRINCS+P-521+secp256k1 one with its hash type byte, fits in a stack element.
+static_assert(SECP256K1_SCHNORR_SIGNATURE_SIZE + p521::SIGNATURE_SIZE + shrincs::SIGNATURE_SIZE_MAX + 1 <= MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE);
 static_assert(P2MR_ECC_KEY_SIZE == p521::PUBKEY_SIZE);
+static_assert(P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE == p521::PUBKEY_SIZE + XOnlyPubKey::size());
+//! The largest signature of the ECC leaf version, a P-521+secp256k1 one with a hash type, fits in a stack element.
+static_assert(SECP256K1_SCHNORR_SIGNATURE_SIZE + p521::SIGNATURE_SIZE + 1 <= MAX_SCRIPT_ELEMENT_SIZE);
 
 /** Whether scripts of this version follow the rules of BIP 342 tapscript, apart from
  *  those of their signature opcodes and limits listed with the version. */
@@ -387,7 +397,7 @@ static P2MRKeyType GetP2MRKeyType(SigVersion sigversion, const valtype& pubkey)
     assert(!pubkey.empty());
     if (sigversion == SigVersion::P2MR_ECC) {
         // As in BIP 342, the size of a public key is its type.
-        return pubkey.size() == P2MR_ECC_KEY_SIZE ? P2MRKeyType::KNOWN : P2MRKeyType::UNKNOWN;
+        return pubkey.size() == P2MR_ECC_KEY_SIZE || pubkey.size() == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE ? P2MRKeyType::KNOWN : P2MRKeyType::UNKNOWN;
     }
     assert(sigversion == SigVersion::P2MR_PQC);
     switch (pubkey[0]) {
@@ -395,6 +405,8 @@ static P2MRKeyType GetP2MRKeyType(SigVersion sigversion, const valtype& pubkey)
         return pubkey.size() == P2MR_PQC_KEY_SHRINCS_SIZE ? P2MRKeyType::KNOWN : P2MRKeyType::MALFORMED;
     case P2MR_PQC_KEY_HYBRID:
         return pubkey.size() == P2MR_PQC_KEY_HYBRID_SIZE ? P2MRKeyType::KNOWN : P2MRKeyType::MALFORMED;
+    case P2MR_PQC_KEY_HYBRID_SECP256K1:
+        return pubkey.size() == P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE ? P2MRKeyType::KNOWN : P2MRKeyType::MALFORMED;
     }
     return P2MRKeyType::UNKNOWN;
 }
@@ -1606,8 +1618,10 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         break;
     case SigVersion::P2MR_ECC:
         ext_flag = 1;
-        // As in BIP 342, there is one version of public keys.
-        assert(key_version == 0);
+        // key_version is 0 for 66-byte P-521 keys, as in BIP 342, and the bitmask of
+        // the schemes for 98-byte P-521+secp256k1 keys, so that a signature for one
+        // kind of key does not sign for the other.
+        assert(key_version == 0 || key_version == P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1);
         break;
     default:
         assert(false);
@@ -1862,9 +1876,9 @@ bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<con
 }
 
 template <class T>
-bool GenericTransactionSignatureChecker<T>::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+bool GenericTransactionSignatureChecker<T>::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
 {
-    return p521::VerifySchnorr(sighash, sig, pubkey);
+    return p521::VerifySchnorr(msg, sig, pubkey);
 }
 
 /** Whether a SHRINCS signature can have this size. */
@@ -1878,61 +1892,87 @@ bool GenericTransactionSignatureChecker<T>::CheckP2MRSignature(std::span<const u
 {
     // The caller is responsible for the type and size of the public key, and for
     // treating empty signatures as invalid without calling this.
+
+    // The public keys of the schemes the key holds, empty for those it does not.
+    std::span<const unsigned char> shrincs_pubkey, p521_pubkey, secp256k1_pubkey;
+    uint8_t key_version;
+    uint8_t hashtype{SIGHASH_DEFAULT};
     if (sigversion == SigVersion::P2MR_ECC) {
-        // The signatures of BIP 342, over P-521.
-        assert(pubkey.size() == P2MR_ECC_KEY_SIZE);
-        if (sig.size() != p521::SIGNATURE_SIZE && sig.size() != p521::SIGNATURE_SIZE + 1) return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
-        uint8_t hashtype = SIGHASH_DEFAULT;
-        if (sig.size() == p521::SIGNATURE_SIZE + 1) {
+        // The signatures of BIP 342, over P-521, or over P-521 and secp256k1.
+        assert(pubkey.size() == P2MR_ECC_KEY_SIZE || pubkey.size() == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE);
+        const bool hybrid{pubkey.size() == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE};
+        p521_pubkey = pubkey.first(p521::PUBKEY_SIZE);
+        if (hybrid) secp256k1_pubkey = pubkey.subspan(p521::PUBKEY_SIZE);
+        key_version = hybrid ? P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1 : 0;
+        // As in BIP 342, the hash type is there if the signature is one byte longer.
+        const size_t size{(hybrid ? SECP256K1_SCHNORR_SIGNATURE_SIZE : 0) + p521::SIGNATURE_SIZE};
+        if (sig.size() != size && sig.size() != size + 1) return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
+        if (sig.size() == size + 1) {
             hashtype = SpanPopBack(sig);
             if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
         }
-        uint256 sighash;
-        if (!this->txdata) return HandleMissingData(m_mdb);
-        if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb)) {
-            return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
+    } else {
+        assert(sigversion == SigVersion::P2MR_PQC);
+        assert(!pubkey.empty());
+        key_version = pubkey[0];
+        switch (key_version) {
+        case P2MR_PQC_KEY_SHRINCS:
+            assert(pubkey.size() == P2MR_PQC_KEY_SHRINCS_SIZE);
+            break;
+        case P2MR_PQC_KEY_HYBRID:
+            assert(pubkey.size() == P2MR_PQC_KEY_HYBRID_SIZE);
+            p521_pubkey = pubkey.subspan(1 + shrincs::PUBKEY_SIZE, p521::PUBKEY_SIZE);
+            break;
+        case P2MR_PQC_KEY_HYBRID_SECP256K1:
+            assert(pubkey.size() == P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE);
+            p521_pubkey = pubkey.subspan(1 + shrincs::PUBKEY_SIZE, p521::PUBKEY_SIZE);
+            secp256k1_pubkey = pubkey.subspan(1 + shrincs::PUBKEY_SIZE + p521::PUBKEY_SIZE);
+            break;
+        default:
+            assert(false);
         }
-        if (!VerifyP521SchnorrSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_P521_SIG);
-        return true;
-    }
+        shrincs_pubkey = pubkey.subspan(1, shrincs::PUBKEY_SIZE);
 
-    assert(sigversion == SigVersion::P2MR_PQC);
-    assert(!pubkey.empty());
-    const uint8_t key_type{pubkey[0]};
-    const bool hybrid{key_type == P2MR_PQC_KEY_HYBRID};
-    assert(hybrid ? pubkey.size() == P2MR_PQC_KEY_HYBRID_SIZE : (key_type == P2MR_PQC_KEY_SHRINCS && pubkey.size() == P2MR_PQC_KEY_SHRINCS_SIZE));
-
-    // The last byte is the hash type. It is not optional, as signatures vary in size.
-    if (sig.empty()) return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
-    const uint8_t hashtype{SpanPopBack(sig)};
-    if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
-    const size_t p521_sig_size{hybrid ? p521::SIGNATURE_SIZE : 0};
-    if (sig.size() < p521_sig_size || !IsShrincsSignatureSize(sig.size() - p521_sig_size)) {
-        return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
+        // The last byte is the hash type. It is not optional, as signatures vary in size.
+        if (sig.empty()) return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
+        const size_t ecc_sig_size{(secp256k1_pubkey.empty() ? 0 : SECP256K1_SCHNORR_SIGNATURE_SIZE) + (p521_pubkey.empty() ? 0 : p521::SIGNATURE_SIZE)};
+        if (sig.size() < ecc_sig_size || !IsShrincsSignatureSize(sig.size() - ecc_sig_size)) {
+            return set_error(serror, SCRIPT_ERR_P2MR_SIG_SIZE);
+        }
     }
 
     uint256 sighash;
     if (!this->txdata) return HandleMissingData(m_mdb);
-    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, key_type)) {
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, key_version)) {
         return set_error(serror, SCRIPT_ERR_SCHNORR_SIG_HASHTYPE);
     }
 
-    const auto shrincs_pubkey{pubkey.subspan(1, shrincs::PUBKEY_SIZE)};
-    if (!hybrid) {
-        if (!VerifyShrincsSignature(sig, shrincs_pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
-        return true;
-    }
+    // A signature of a key of several schemes is valid if the signatures of all are.
+    // They come weakest first, and each signs the signature message followed by the
+    // signatures before it: nobody can replace the signature of a weaker scheme
+    // without the keys of the stronger ones, even if the weaker scheme is broken.
+    // The sizes were checked above: the sizes of the parts add up to that of sig.
+    const auto secp256k1_sig{sig.first(secp256k1_pubkey.empty() ? 0 : SECP256K1_SCHNORR_SIGNATURE_SIZE)};
+    const auto p521_sig{sig.subspan(secp256k1_sig.size(), p521_pubkey.empty() ? 0 : p521::SIGNATURE_SIZE)};
+    const auto shrincs_sig{sig.subspan(secp256k1_sig.size() + p521_sig.size())};
+    assert(shrincs_pubkey.empty() == shrincs_sig.empty());
 
-    // A hybrid signature is valid if both of its signatures are. The SHRINCS
-    // signature also signs the P-521 one, so that nobody can replace the P-521
-    // signature of a transaction without the SHRINCS key, even if P-521 is broken.
-    const auto p521_pubkey{pubkey.subspan(1 + shrincs::PUBKEY_SIZE)};
-    const auto p521_sig{sig.first(p521::SIGNATURE_SIZE)};
-    const auto shrincs_sig{sig.subspan(p521::SIGNATURE_SIZE)};
-    if (!VerifyP521SchnorrSignature(p521_sig, p521_pubkey, sighash)) return set_error(serror, SCRIPT_ERR_P521_SIG);
-    std::vector<unsigned char> shrincs_msg{sighash.begin(), sighash.end()};
-    shrincs_msg.insert(shrincs_msg.end(), p521_sig.begin(), p521_sig.end());
-    if (!VerifyShrincsSignature(shrincs_sig, shrincs_pubkey, shrincs_msg)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+    if (!secp256k1_pubkey.empty()) {
+        // A BIP 340 signature of the signature message alone. It fails if the key is
+        // not a valid x-only public key.
+        if (!VerifySchnorrSignature(secp256k1_sig, XOnlyPubKey{secp256k1_pubkey}, sighash)) return set_error(serror, SCRIPT_ERR_P2MR_SECP256K1_SIG);
+    }
+    std::vector<unsigned char> msg{sighash.begin(), sighash.end()};
+    if (!p521_pubkey.empty()) {
+        msg.insert(msg.end(), secp256k1_sig.begin(), secp256k1_sig.end());
+        if (!VerifyP521SchnorrSignature(p521_sig, p521_pubkey, msg)) return set_error(serror, SCRIPT_ERR_P521_SIG);
+    }
+    if (!shrincs_pubkey.empty()) {
+        msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
+        if (!VerifyShrincsSignature(shrincs_sig, shrincs_pubkey, msg)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+    }
     return true;
 }
 
