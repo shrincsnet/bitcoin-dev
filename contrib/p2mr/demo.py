@@ -9,9 +9,10 @@ a loaded wallet that has coins, through bitcoin-cli:
 
     contrib/p2mr/demo.py --cli="build/bin/bitcoin-cli -datadir=<dir>" [--mine-cmd=<command>]
 
-It pays three P2MR outputs of one script tree from the wallet, then spends them
-with a SHRINCS signature, a hybrid SHRINCS + P-521 signature and a P-521
-signature, back to the wallet. Between the steps it waits for a block, or runs
+It pays five P2MR outputs of one script tree from the wallet, then spends them
+with a SHRINCS signature, a hybrid SHRINCS + P-521 signature, a hybrid
+SHRINCS + P-521 + secp256k1 signature, a P-521 signature and a hybrid
+P-521 + secp256k1 signature, back to the wallet. Between the steps it waits for a block, or runs
 --mine-cmd to make one.
 
 WARNING: the keys come from fixed strings and the signers are the test-only ones
@@ -30,18 +31,25 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..
 from test_framework.crypto import p521  # noqa: E402
 from test_framework.messages import COutPoint, CTransaction, CTxIn, CTxInWitness, CTxOut  # noqa: E402
 from test_framework.p2mr import (  # noqa: E402
+    ECC_KEY_VERSION_HYBRID_SECP256K1,
     KEY_TYPE_HYBRID,
+    KEY_TYPE_HYBRID_SECP256K1,
     KEY_TYPE_SHRINCS,
     LEAF_VERSION_ECC,
     LEAF_VERSION_PQC,
     ShrincsKey,
+    ecc_hybrid_secp256k1_pubkey,
+    generate_secp256k1_key,
     p2mr_construct,
     p2mr_control_block,
     p2mr_sighash,
     pqc_hybrid_pubkey,
+    pqc_hybrid_secp256k1_pubkey,
     pqc_shrincs_pubkey,
     sign_ecc,
+    sign_ecc_hybrid_secp256k1,
     sign_pqc_hybrid,
+    sign_pqc_hybrid_secp256k1,
     sign_pqc_shrincs,
 )
 from test_framework.script import CScript, OP_CHECKSIG, SIGHASH_ALL  # noqa: E402
@@ -79,11 +87,15 @@ def main():
     print("Generating keys")
     shrincs_key = ShrincsKey(b"demo shrincs", depth=16)
     hybrid_shrincs_key = ShrincsKey(b"demo hybrid", depth=16)
+    hybrid_secp256k1_shrincs_key = ShrincsKey(b"demo hybrid secp256k1", depth=16)
     p521_seckey, p521_pubkey = p521.generate_key(b"demo p521")
+    secp256k1_seckey, secp256k1_pubkey = generate_secp256k1_key(b"demo secp256k1")
     tree = p2mr_construct([
         ("shrincs", CScript([pqc_shrincs_pubkey(shrincs_key), OP_CHECKSIG]), LEAF_VERSION_PQC),
         ("hybrid", CScript([pqc_hybrid_pubkey(hybrid_shrincs_key, p521_pubkey), OP_CHECKSIG]), LEAF_VERSION_PQC),
+        ("hybrid_secp256k1", CScript([pqc_hybrid_secp256k1_pubkey(hybrid_secp256k1_shrincs_key, p521_pubkey, secp256k1_pubkey), OP_CHECKSIG]), LEAF_VERSION_PQC),
         ("p521", CScript([p521_pubkey, OP_CHECKSIG]), LEAF_VERSION_ECC),
+        ("p521_secp256k1", CScript([ecc_hybrid_secp256k1_pubkey(p521_pubkey, secp256k1_pubkey), OP_CHECKSIG]), LEAF_VERSION_ECC),
     ])
     address = cli("decodescript", tree.scriptPubKey.hex())["address"]
     print(f"P2MR address: {address}")
@@ -91,11 +103,14 @@ def main():
     signers = {
         "shrincs": lambda sighash: sign_pqc_shrincs(shrincs_key, sighash(KEY_TYPE_SHRINCS), SIGHASH_ALL),
         "hybrid": lambda sighash: sign_pqc_hybrid(hybrid_shrincs_key, p521_seckey, sighash(KEY_TYPE_HYBRID), SIGHASH_ALL),
+        "hybrid_secp256k1": lambda sighash: sign_pqc_hybrid_secp256k1(hybrid_secp256k1_shrincs_key, p521_seckey, secp256k1_seckey, sighash(KEY_TYPE_HYBRID_SECP256K1), SIGHASH_ALL),
         "p521": lambda sighash: sign_ecc(p521_seckey, sighash(0), SIGHASH_ALL),
+        "p521_secp256k1": lambda sighash: sign_ecc_hybrid_secp256k1(p521_seckey, secp256k1_seckey, sighash(ECC_KEY_VERSION_HYBRID_SECP256K1), SIGHASH_ALL),
     }
     if tripwire["tripped"]:
-        print(f"The Tripwire was tripped at height {tripwire['height']}: not spending through the P-521 leaf")
+        print(f"The Tripwire was tripped at height {tripwire['height']}: not spending through the ECC leaves")
         del signers["p521"]
+        del signers["p521_secp256k1"]
 
     # One payment per leaf to spend through.
     outpoints = []

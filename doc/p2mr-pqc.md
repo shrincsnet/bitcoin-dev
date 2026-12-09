@@ -7,12 +7,20 @@ design of [Design for a Bitcoin cryptography upgrade][design] (Delving Bitcoin,
 - a new output type, Pay-to-Merkle-Root (P2MR, [BIP 360][bip360]): a Merkle tree of
   scripts with no key path;
 - a **PQC leaf version** whose signatures are [SHRINCS][shrincs], or a hybrid of
-  SHRINCS and P-521;
+  SHRINCS and P-521, or a hybrid of SHRINCS, P-521 and secp256k1;
 - an **ECC leaf version** whose signatures are Schnorr signatures over the NIST
-  curve P-521 (secp521r1);
+  curve P-521 (secp521r1), or a hybrid of P-521 and secp256k1;
 - a **Tripwire** that disables the ECC leaf version.
 
-There is no secp256k1 in the new output type.
+secp256k1 is only ever offered as a part of a hybrid key, as in the design post
+as edited on 8 December 2026 ("add a hybrid secp256k1 option to both leaf
+versions"). There is no key that a secp256k1 signature alone signs for.
+
+**Signet reset.** The secp256k1 hybrid key types change the consensus rules of
+P2MR from its activation height: key type `0x07` was an unknown (anyone-can-spend)
+type before, and 98-byte keys of the ECC leaf version were unknown too. There is
+no new deployment. A signet that ran the earlier rules must be started again from
+a new genesis (or a new `signetchallenge`), with all nodes on this version.
 
 The design post is a sketch, not a specification. Where it leaves a choice open,
 this document says what the code does: those choices are this branch's own, and
@@ -70,14 +78,19 @@ with a non-empty signature. The signature message is that of BIP 342 (`ext_flag`
 
 The first byte of a public key is its type:
 
-| Type | Public key | Size |
-|---|---|---|
-| `0x01` | type, 48-byte SHRINCS key | 49 |
-| `0x03` | type, 48-byte SHRINCS key, 66-byte P-521 key | 115 |
+| Type | Schemes | Public key | Size |
+|---|---|---|---|
+| `0x01` | SHRINCS | type, 48-byte SHRINCS key | 49 |
+| `0x03` | SHRINCS + P-521 | type, 48-byte SHRINCS key, 66-byte P-521 key | 115 |
+| `0x07` | SHRINCS + P-521 + secp256k1 | type, 48-byte SHRINCS key, 66-byte P-521 key, 32-byte x-only secp256k1 key | 147 |
 
-- A key of type `0x01` or `0x03` with any other size fails the script, with or
-  without a signature.
-- Every other type is an unknown public key type, as in BIP 342: a check with a
+The type is a bitmask of the schemes: `0x01` SHRINCS, `0x02` P-521, `0x04`
+secp256k1. Keys go strongest first; signatures go weakest first.
+
+- A key of type `0x01`, `0x03` or `0x07` with any other size fails the script,
+  with or without a signature.
+- Every other type (`0x02`, `0x04`, `0x05`, `0x06`, ...) is an unknown public key
+  type, as in BIP 342: a check with a
   non-empty signature succeeds. This is how later soft forks add schemes. It is
   non-standard. Note that a bare 66-byte P-521 key starts with `0x00` or `0x01`:
   in this leaf version it is an unknown key or an invalid SHRINCS key, never a
@@ -90,8 +103,8 @@ SHRINCS signatures vary in size, so the size cannot tell whether the byte is
 there. The values are those of BIP 341 (`0x01`-`0x03`, `0x81`-`0x83`).
 
 The signature message is that of BIP 342 with **`key_version` set to the key
-type** (`0x01` or `0x03`), so a signature for one type is not valid for the
-other. Call its hash `m`.
+type** (`0x01`, `0x03` or `0x07`), so a signature for one type is not valid for
+another. Call its hash `m`.
 
 - **SHRINCS key (`0x01`):** the signature is a SHRINCS signature of the 32 bytes
   `m`, with an empty context, then the hash type. A SHRINCS signature is 548 to
@@ -102,23 +115,52 @@ other. Call its hash `m`.
   combiner" of [Separate leaf types for ECC and PQC scripts][leaves]: forging
   takes breaking both schemes, and replacing the P-521 part of a transaction's
   signature takes the SHRINCS key.
+- **SHRINCS + P-521 + secp256k1 key (`0x07`):** the signature is a 64-byte BIP 340
+  signature `k` of `m`, then a 132-byte P-521 Schnorr signature `e` of the 96 bytes
+  `m || k`, then a SHRINCS signature of the 228 bytes `m || k || e` with an empty
+  context, then the hash type. All three must verify. The secp256k1 key must be a
+  valid BIP 340 x-only key, or the check fails.
+
+The general rule, of which the three types are cases: **the signatures go weakest
+first (secp256k1, P-521, SHRINCS, of those the key has), and each signs `m`
+followed by every signature byte before it.** They are checked in that order, and
+the first that fails fails the script with its own error (`Invalid secp256k1
+Schnorr signature of a P2MR hybrid key`, `Invalid P-521 Schnorr signature`,
+`Invalid SHRINCS signature`). Replacing the signature of a weaker scheme takes the
+keys of all the stronger ones.
+
+| Type | Signature | Size |
+|---|---|---|
+| `0x01` | SHRINCS(`m`) ‖ ht | 549 to 5778 |
+| `0x03` | P521(`m`) ‖ SHRINCS(`m‖e`) ‖ ht | 681 to 5910 |
+| `0x07` | BIP340(`m`) ‖ P521(`m‖k`) ‖ SHRINCS(`m‖k‖e`) ‖ ht | 745 to 5974 |
 
 Stack elements and pushes can be **6000 bytes** in this leaf version (520 in
-tapscript). The largest signature, a hybrid one with a stateless SHRINCS
-signature, is 5910 bytes.
+tapscript). The largest signature, a type `0x07` one with a stateless SHRINCS
+signature, is 5974 bytes.
 
 ### The ECC leaf version (0xc4)
 
-BIP 342 with P-521 in place of secp256k1:
+BIP 342 with P-521 in place of secp256k1. As in BIP 342, the size of a public key
+is its type:
 
-- A public key of 66 bytes is an x-only P-521 key. Any other non-zero size is an
-  unknown public key type.
-- A signature is 132 bytes (hash type `SIGHASH_DEFAULT`), or 133 bytes with a
-  hash type that is not `0x00`.
-- `key_version` is 0. Stack elements are at most 520 bytes.
+| Key size | Public key | Signature | `key_version` |
+|---|---|---|---|
+| 66 | x-only P-521 key | P521(`m`) [‖ ht]: 132 or 133 bytes | `0x00` |
+| 98 | x-only P-521 key ‖ x-only secp256k1 key | BIP340(`m`) ‖ P521(`m‖k`) [‖ ht]: 196 or 197 bytes | `0x06` |
+| any other non-zero | unknown public key type | | |
+
+- The hash type is there if the signature is one byte longer than without it,
+  and must not be `0x00` then, as in BIP 342.
+- For a 98-byte key, the signature is a 64-byte BIP 340 signature `k` of `m`, then
+  a 132-byte P-521 Schnorr signature of the 96 bytes `m || k`: the rule of the PQC
+  leaf version. Both must verify, secp256k1 first. `key_version` is `0x06`, the
+  bitmask of P-521 and secp256k1, so that a signature for a 66-byte key is never
+  valid for a 98-byte one and the other way around.
+- Stack elements are at most 520 bytes.
 
 This leaf version has no post-quantum key, and the PQC leaf version has no key
-that P-521 alone signs for. A script is therefore in one world or the other, and
+that P-521 (or P-521 and secp256k1) alone signs for. A script is therefore in one world or the other, and
 disabling the ECC leaf version disables every ECC-only spending path at once.
 **Every output is expected to have a PQC leaf as well.**
 
@@ -171,8 +213,8 @@ and refuses new ones.
 
 On a network where P2MR is active, these are valid in a block but not relayed:
 unknown leaf versions, trees of a single leaf, unknown public key types,
-`OP_SUCCESSx`, an annex, and stack elements of more than 133 bytes in a spend of
-the ECC leaf version. Paying to a P2MR address is standard everywhere.
+`OP_SUCCESSx`, an annex, and stack elements of more than 197 bytes (the largest
+signature, of a 98-byte key with a hash type) in a spend of the ECC leaf version. Paying to a P2MR address is standard everywhere.
 
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
@@ -207,10 +249,24 @@ secret key of:
 This changes the consensus rules of the network: do it on all nodes or none.
 
 `contrib/p2mr/demo.py` pays a P2MR output from the node's wallet and spends it
-through a SHRINCS leaf, a hybrid leaf and a P-521 leaf, with the test-only signers
-of the functional test framework:
+through a SHRINCS leaf, a SHRINCS+P-521 leaf, a SHRINCS+P-521+secp256k1 leaf, a
+P-521 leaf and a P-521+secp256k1 leaf, with the test-only signers of the
+functional test framework:
 
     contrib/p2mr/demo.py --cli="build/bin/bitcoin-cli -datadir=<dir>"
+
+## Test vectors for other implementations
+
+`src/test/data/p2mr_hybrid_secp256k1_vectors.json` has spends of both secp256k1
+hybrid key types, valid and invalid, with the secret keys, the public keys as
+pushed, the leaf script, the control block, the unsigned and signed transactions,
+the prevouts, the signature message and each part of the signature with the
+message it signs. `contrib/p2mr/gen_hybrid_secp256k1_vectors.py` writes it,
+deterministically, and the `p2mr_tests` unit test checks it against the consensus
+code. `src/test/data/p2mr_script_vectors.json` has every spend of
+`test/functional/feature_p2mr.py`, with the result under each set of rules (run
+the test with `TEST_DUMP_DIR` set to write it). The signers are in
+`test/functional/test_framework/p2mr.py`.
 
 ## Choices this branch makes
 
@@ -220,11 +276,12 @@ The design post does not settle these. The code picks one answer for each.
 |---|---|
 | P-521 signature scheme | Schnorr, BIP 340 carried over, with SHA-512 tagged hashes |
 | Leaf version numbers | `0xc2` for PQC, `0xc4` for ECC |
-| How a PQC key says what it is | first byte: `0x01` SHRINCS, `0x03` hybrid |
-| Hybrid signature | sequential combiner: SHRINCS signs the message and the P-521 signature |
+| How a PQC key says what it is | first byte, a bitmask: `0x01` SHRINCS, `0x03` SHRINCS+P-521, `0x07` SHRINCS+P-521+secp256k1 |
+| Hybrid signature | sequential combiner: weakest first, each part signs the message and the signatures before it |
 | Hash type in the PQC leaf version | a byte that is always there |
 | SHRINCS context | empty |
-| `key_version` | the key type in the PQC leaf version, 0 in the ECC one |
+| `key_version` | the key type in the PQC leaf version; 0 for 66-byte keys and `0x06` for 98-byte keys in the ECC one |
+| secp256k1 | only as the weakest part of a hybrid key, BIP 340 over the 32-byte message |
 | Element size limit in the PQC leaf version | 6000 bytes |
 | Validation weight | 50 per signature check, as in BIP 342, for every scheme |
 | Trees of a single leaf | anyone can spend, as in BIP 360 0.12 |
@@ -237,7 +294,8 @@ The PQC leaf version follows the conventions of the [CHECKSIGMUX draft][mux]
 (type byte, hash type that is always there, `key_version`, 6000-byte elements),
 with the type `0x01` that implementations of that draft use for SHRINCS. It does
 not define type `0x02`, which that draft's companion document gives to BIP 340
-over secp256k1.
+over secp256k1: here the types are bitmasks of schemes, and secp256k1 alone is
+not offered.
 
 ## Limits
 
