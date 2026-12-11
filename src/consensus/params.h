@@ -34,8 +34,10 @@ enum BuriedDeployment : int16_t {
     DEPLOYMENT_SEGWIT,
     // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them.
     DEPLOYMENT_P2MR,
+    // HashCover: OP_CHECKSHRINCS* and large witness elements in BIP 342 tapscript (bip-checkshrincs).
+    DEPLOYMENT_HASHCOVER,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P2MR; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_HASHCOVER; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -118,6 +120,11 @@ struct Params {
      * spends an output with this script disables the ECC leaf version of P2MR in
      * every later block. See script/p2mr.h. */
     std::vector<uint8_t> p2mr_tripwire_script;
+    /** Block height at which HashCover becomes active: OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and
+     * OP_CHECKSHRINCSADD in BIP 342 tapscript (leaf version 0xc0 of Taproot, witness v1), with the
+     * large witness elements of scripts that contain them (bip-checkshrincs). Not deployed on any
+     * network by default: set the height with -testactivationheight=hashcover@<height>. */
+    int HashCoverHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -165,6 +172,8 @@ struct Params {
             return SegwitHeight;
         case DEPLOYMENT_P2MR:
             return P2MRHeight;
+        case DEPLOYMENT_HASHCOVER:
+            return HashCoverHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

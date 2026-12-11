@@ -100,6 +100,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_P2MR:
             consensus.P2MRHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_HASHCOVER:
+            consensus.HashCoverHeight = int{height};
+            break;
         }
     }
 
@@ -502,6 +505,12 @@ public:
                 0,
             };
             LogInfo("Signet with challenge %s", HexStr(bin));
+            if (bin == SHRINCSNET_SIGNET_CHALLENGE) {
+                // SHRINCSnet activates HashCover (OP_CHECKSHRINCS*, bip-checkshrincs) at a fixed
+                // height, whatever the configuration says. -testactivationheight can still move it.
+                consensus.HashCoverHeight = SHRINCSNET_HASHCOVER_HEIGHT;
+                LogInfo("SHRINCSnet: HashCover (OP_CHECKSHRINCS*) is active from height %d", SHRINCSNET_HASHCOVER_HEIGHT);
+            }
         }
 
         if (options.seeds) {

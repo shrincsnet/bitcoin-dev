@@ -1141,6 +1141,10 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     if ((scriptVerifyFlags & SCRIPT_VERIFY_P2MR) && IsP2MRTripwireTripped(m_active_chainstate.CoinsTip())) {
         scriptVerifyFlags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
     }
+    // HashCover's rules apply to the mempool once they apply to the next block.
+    if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
+        scriptVerifyFlags |= HASHCOVER_SCRIPT_VERIFY_FLAGS;
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2307,6 +2311,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Enforce Pay-to-Merkle-Root (BIP 360)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P2MR)) {
         flags |= SCRIPT_VERIFY_P2MR;
+    }
+
+    // Enforce HashCover: OP_CHECKSHRINCS* and large elements in tapscript (bip-checkshrincs)
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
+        flags |= SCRIPT_VERIFY_CHECKSHRINCS;
     }
 
     return flags;

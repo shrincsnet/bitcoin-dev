@@ -219,6 +219,65 @@ signature, of a 98-byte key with a hash type) in a spend of the ECC leaf version
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
 
+## HashCover: OP_CHECKSHRINCS in tapscript
+
+[HashCover][hashcover] adds SHRINCS signatures to BIP 342 tapscript, the scripts
+of leaf version `0xc0` of Taproot (witness v1, `bc1p...`/`tb1p...` addresses).
+This branch implements its BIP draft, [bip-checkshrincs][bip-checkshrincs],
+following its reference implementation ([bitcoin-hashcover/bitcoin
+`81b42da2ec`][hashcover-ref]):
+
+| Opcode | Value | Replaces |
+|---|---|---|
+| `OP_CHECKSHRINCS` | `0xd2` | `OP_SUCCESS210` |
+| `OP_CHECKSHRINCSVERIFY` | `0xd3` | `OP_SUCCESS211` |
+| `OP_CHECKSHRINCSADD` | `0xd4` | `OP_SUCCESS212` |
+
+- A key is a bare 48-byte SHRINCS public key. An empty key fails the script; a
+  key of any other size is an unknown key type, which any non-empty signature
+  satisfies (and which relay refuses), as in `OP_CHECKSIG*`.
+- The signature is a SHRINCS signature of the BIP 342 signature message with
+  `key_version` `0x03`, under the context `"bitcoin/tapscript"`. Its first byte,
+  the indicator, fixes its size (5777 bytes when it is 255, stateless; otherwise
+  548 to 4619 bytes, stateful): one more byte is a hash type, which must not be
+  `0x00`.
+- A non-empty signature to a 48-byte key costs 750 units of validation weight
+  when its indicator is 255 and 75 otherwise. Checks with other keys cost
+  nothing.
+- A tapscript that contains one of the opcodes anywhere, even in a branch that
+  does not run, may have initial stack elements over 520 bytes. No opcode may
+  produce or copy one (`OP_DUP`, `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`,
+  `OP_PICK`, `OP_TUCK`, `OP_IFDUP` fail on them); moves and consumption are
+  allowed, and the final stack element must not be one.
+
+HashCover changes nothing in P2MR. Its BIP gives the opcodes to every script that
+runs BIP 342 tapscript, which in its reference implementation includes P2MR
+leaves of version `0xc0`. In this branch, P2MR leaves of version `0xc0` are not
+tapscript (they are anyone-can-spend, see [Spending](#spending)), and the leaf
+versions `0xc2` and `0xc4` keep their own rules: `0xd2` to `0xd4` are still
+`OP_SUCCESSx` there, and `0xc2` still allows copies of its 6000-byte elements.
+
+**Activation.** HashCover is the buried deployment `hashcover`. **SHRINCSnet
+enforces it from block 1850**: a signet node whose `signetchallenge` is that of
+SHRINCSnet sets the height itself, with no configuration. Elsewhere it is active
+at no height unless set with `-testactivationheight=hashcover@<height>`, which
+also moves it on SHRINCSnet (on every node of the network, or none). Before the
+activation height the opcodes are `OP_SUCCESSx`, as they are on a node without
+this version: it is a soft fork.
+
+**Relay.** As the BIP says, Bitcoin Core limits standard tapscript stack items
+to 80 bytes, so a spend with a SHRINCS signature is not relayed by nodes with
+default policy. A miner can still include it, and a node started with
+`-acceptnonstdtxn=1` takes it into its mempool from the block before the
+activation height.
+
+`src/test/data/hashcover_script_assets.json` is the shared vector file of the
+reference implementation, unchanged. The `hashcover_tests` unit test runs every
+entry of it for bip-checkshrincs (those whose comments start with
+`checkshrincs/`). It skips the entries that require P2MR, which are for BIP 360
+leaves of version `0xc0`. `test/functional/feature_hashcover.py` checks each rule
+in blocks, and the activation at height 1850 in blocks and in the mempool.
+
 ## Running a signet with it
 
 P2MR is a buried deployment named `p2mr`, at no height on any network. Set the
@@ -237,7 +296,8 @@ All nodes of the network must use the same height, and a node without this branc
 as the miners enforce them, which is what makes this a soft fork. Mine with
 `contrib/signet/miner` as on any custom signet (see `contrib/signet/README.md`).
 
-`getdeploymentinfo` shows the deployment and the `P2MR` script flag, and
+`getdeploymentinfo` shows the deployments (`p2mr`, and `hashcover` where it has a
+height) and the `P2MR` and `CHECKSHRINCS` script flags, and
 `P2MR_ECC_DISABLED` is added to the flags of the mempool and of new blocks once
 the Tripwire is tripped.
 
@@ -319,6 +379,9 @@ not offered.
 - The fuzz targets and benchmarks do not cover the new code.
 
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
+[hashcover]: https://hashcover.org/
+[bip-checkshrincs]: https://github.com/bitcoin/bips/compare/master...bitcoin-hashcover:bips:p2mr-checkshrincs
+[hashcover-ref]: https://github.com/bitcoin-hashcover/bitcoin/tree/p2mr-checkshrincs
 [leaves]: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
 [bip360]: https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki
 [shrincs]: https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md
