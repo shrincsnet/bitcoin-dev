@@ -6,6 +6,7 @@
 #define BITCOIN_CRYPTO_SHRINCS_H
 
 #include <cstddef>
+#include <cstdint>
 #include <span>
 
 /**
@@ -32,6 +33,16 @@ inline constexpr size_t STATELESS_SIGNATURE_SIZE{5777};
 inline constexpr size_t SIGNATURE_SIZE_MAX{STATELESS_SIGNATURE_SIZE};
 /** Largest context string. */
 inline constexpr size_t CONTEXT_SIZE_MAX{255};
+/** The indicator (first) byte of a stateless signature. Any other value is the
+ *  height of the leaf that made a stateful signature. */
+inline constexpr uint8_t STATELESS_INDICATOR{255};
+
+/**
+ * The size of every well-formed signature whose first (indicator) byte is
+ * indicator: STATELESS_SIGNATURE_SIZE for 255, else that of a stateful
+ * signature by a leaf at depth 255 - indicator.
+ */
+size_t SignatureSize(uint8_t indicator);
 
 /**
  * Verify a SHRINCS signature (shrincs_verify in the specification).

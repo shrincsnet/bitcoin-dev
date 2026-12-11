@@ -12,6 +12,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <utility>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(shrincs_tests, BasicTestingSetup)
@@ -73,6 +74,22 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
     }
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(stateless, 2U);
+}
+
+// Sizes from the reference implementation (shrincs-bip 5a6878a), on both sides of
+// each change in the width of the leaf index (8, 16, 64 bits) and at the ends.
+BOOST_AUTO_TEST_CASE(signature_size)
+{
+    const std::pair<uint8_t, size_t> sizes[]{
+        {255, 5777}, {254, 548}, {247, 660}, {246, 677}, {239, 789}, {238, 806},
+        {191, 1563}, {190, 1579}, {1, 4603}, {0, 4619}};
+    for (const auto& [indicator, size] : sizes) BOOST_CHECK_EQUAL(shrincs::SignatureSize(indicator), size);
+    const UniValue vectors{read_json(json_tests::shrincs_vectors)};
+    for (const UniValue& vec : vectors.getValues()) {
+        if (!vec["valid"].get_bool()) continue;
+        const auto sig{ParseHex(vec["sig"].get_str())};
+        BOOST_CHECK_EQUAL(shrincs::SignatureSize(sig[0]), sig.size());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(malformed_input)

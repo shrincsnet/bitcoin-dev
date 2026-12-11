@@ -332,6 +332,16 @@ std::optional<Node> fxmss_pubkey_from_sig(const Hasher& hasher, uint64_t leaf_in
 
 } // namespace
 
+static_assert(STATELESS_INDICATOR == FXMSS_HEIGHT);
+
+size_t SignatureSize(uint8_t indicator)
+{
+    if (indicator == FXMSS_HEIGHT) return STATELESS_SIGNATURE_SIZE;
+    const unsigned leaf_depth{FXMSS_HEIGHT - indicator};
+    const size_t leaf_index_size{(std::min(leaf_depth, FXMSS_INDEX_BITS) + 7) / 8};
+    return 1 + N + leaf_index_size + 2 + WOTS_C_CHAINS_SIZE + size_t{leaf_depth} * N;
+}
+
 bool Verify(Bytes message, Bytes sig, Bytes ctx, Bytes pubkey)
 {
     if (pubkey.size() != PUBKEY_SIZE) return false;
@@ -348,15 +358,13 @@ bool Verify(Bytes message, Bytes sig, Bytes ctx, Bytes pubkey)
         return slh_dsa_verify(hasher, sf_root, message, sig.subspan(1), ctx, pk_seed, sl_root);
     }
 
-    // Stateful signature: indicator is the height of the signing leaf.
-    if (sig.size() < STATEFUL_SIGNATURE_SIZE_MIN || sig.size() > STATEFUL_SIGNATURE_SIZE_MAX) return false;
+    // Stateful signature: indicator is the height of the signing leaf. Check the
+    // exact size before reading the index.
+    if (sig.size() != SignatureSize(indicator)) return false;
     const Bytes R{sig.subspan(1, N)};
     const uint8_t leaf_height{indicator};
     const unsigned leaf_depth{FXMSS_HEIGHT - leaf_height};
     const size_t leaf_index_size{(std::min(leaf_depth, FXMSS_INDEX_BITS) + 7) / 8};
-    // The minimum size covers the indicator, R and a one-byte index. Check the
-    // exact size before reading a longer index.
-    if (sig.size() != 1 + N + leaf_index_size + 2 + WOTS_C_CHAINS_SIZE + size_t{leaf_depth} * N) return false;
     uint64_t leaf_index{0};
     for (size_t i = 0; i < leaf_index_size; ++i) {
         leaf_index = (leaf_index << 8) | sig[1 + N + i];
