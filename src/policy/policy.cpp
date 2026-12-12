@@ -8,6 +8,7 @@
 #include <policy/policy.h>
 
 #include <coins.h>
+#include <crypto/shrincs.h>
 #include <consensus/amount.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
@@ -262,6 +263,26 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
     return state;
 }
 
+static_assert(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
+
+/** The limit on the stack items of a spend through a leaf of version 0xc0 (BIP 342 tapscript), of
+ *  Taproot or P2MR: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE, or, if the script contains OP_CHECKSHRINCS*
+ *  (HashCover), MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE so that SHRINCS signatures relay. Before
+ *  HashCover is active the opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
+static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> script_bytes)
+{
+    const CScript script(script_bytes.begin(), script_bytes.end());
+    CScript::const_iterator pc{script.begin()};
+    opcodetype opcode;
+    while (pc < script.end()) {
+        if (!script.GetOp(pc, opcode)) break;
+        if (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD) {
+            return MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE;
+        }
+    }
+    return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+}
+
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
     if (tx.IsCoinBase())
@@ -323,6 +344,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         // - MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE limit for stack item size in the ECC leaf version
         // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size in leaf version 0xc0,
         //   tapscript with HashCover, as in Taproot and in the HashCover reference implementation
+        //   (MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if the script contains OP_CHECKSHRINCS*)
         if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE && !p2sh) {
             // P2MR spend (non-P2SH-wrapped, version 2, witness program size 32; see BIP 360)
             std::span stack{tx.vin[i].scriptWitness.stack};
@@ -332,7 +354,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             }
             if (stack.size() >= 2) {
                 const auto& control_block = SpanPopBack(stack);
-                SpanPopBack(stack); // Ignore script
+                const auto& script = SpanPopBack(stack);
                 if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC) {
                     for (const auto& item : stack) {
@@ -340,8 +362,9 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                     }
                 }
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
+                    const unsigned int limit{TapscriptStackItemLimit(script)};
                     for (const auto& item : stack) {
-                        if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
+                        if (item.size() > limit) return false;
                     }
                 }
             }
@@ -349,6 +372,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 
         // Check policy limits for Taproot spends:
         // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size
+        //   (MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if the script contains OP_CHECKSHRINCS*)
         // - No annexes
         if (witnessversion == 1 && witnessprogram.size() == WITNESS_V1_TAPROOT_SIZE && !p2sh) {
             // Taproot spend (non-P2SH-wrapped, version 1, witness program size 32; see BIP 341)
@@ -360,12 +384,13 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             if (stack.size() >= 2) {
                 // Script path spend (2 or more stack elements after removing optional annex)
                 const auto& control_block = SpanPopBack(stack);
-                SpanPopBack(stack); // Ignore script
+                const auto& script = SpanPopBack(stack);
                 if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
+                    const unsigned int limit{TapscriptStackItemLimit(script)};
                     for (const auto& item : stack) {
-                        if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
+                        if (item.size() > limit) return false;
                     }
                 }
             } else if (stack.size() == 1) {

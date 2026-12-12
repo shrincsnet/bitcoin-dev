@@ -318,7 +318,7 @@ class HashCoverTest(BitcoinTestFramework):
             ("other", CScript([OP_TRUE]), LEAF_VERSION_PQC),
         ])
         p2mr_utxos = self.fund(self.p2mr.scriptPubKey, 4)
-        self.utxos = self.fund(self.tap.scriptPubKey, 100)
+        self.utxos = self.fund(self.tap.scriptPubKey, 106)
 
         def sig(key, leaf, hash_type=0, **kwargs):
             key_version = kwargs.pop("key_version", KEY_VERSION)
@@ -342,14 +342,13 @@ class HashCoverTest(BitcoinTestFramework):
         valid_early = self.build("single", sig(a, "single"))
         relay_probe = self.build("unknown_relay", lambda tx, sp: [b"\x01" * 80] + [b"\x02" * 80] * 6)
         garbage_late = self.build("single", garbage)
-        # The next block is HASHCOVER_HEIGHT - 1: the mempools keep the old rules. Node 1, which
-        # takes non-standard transactions, refuses the opcodes as OP_SUCCESSx; the others refuse
-        # the SHRINCS signature as a witness item over 80 bytes first.
+        # The next block is HASHCOVER_HEIGHT - 1: the mempools keep the old rules and refuse the
+        # opcodes as OP_SUCCESSx. (A SHRINCS signature passes the witness size policy: a tapscript
+        # with OP_CHECKSHRINCS* may have items of MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE bytes.)
         for n in self.nodes:
             for tx in (valid_early, relay_probe, garbage_late):
                 res = self.mempool_result(n, tx)
-                reason = NONSTD_WITNESS if tx is valid_early and n is not self.nodes[1] else NONSTD_OP_SUCCESS
-                assert not res["allowed"] and reason in res["reject-reason"], (n.index, res)
+                assert not res["allowed"] and NONSTD_OP_SUCCESS in res["reject-reason"], (n.index, res)
         self.block_submit([self.build("single", garbage), self.build("final", lambda tx, sp: [big])], None,
                           "spends that only the old rules allow")
         assert_equal(node.getblockcount(), HASHCOVER_HEIGHT - 1)
@@ -362,10 +361,9 @@ class HashCoverTest(BitcoinTestFramework):
         assert not res["allowed"] and ERR_UPGRADABLE in res["reject-reason"], res
         res = self.mempool_result(node, garbage_late)
         assert not res["allowed"] and ERR_SIG_SIZE in res["reject-reason"], res
-        # A SHRINCS signature is larger than the 80-byte limit of standard tapscript witness items
-        # (bip-checkshrincs, Backward compatibility): node 0 does not relay it, node 1 takes it.
+        # SHRINCSnet relays SHRINCS signatures: the default-policy node 0 takes a valid spend too.
         res = self.mempool_result(node, valid_early)
-        assert not res["allowed"] and NONSTD_WITNESS in res["reject-reason"], res
+        assert res["allowed"], res
         # Node 2 keeps the old rules.
         res = self.mempool_result(self.nodes[2], relay_probe)
         assert not res["allowed"] and NONSTD_OP_SUCCESS in res["reject-reason"], res
@@ -469,6 +467,23 @@ class HashCoverTest(BitcoinTestFramework):
         self.attempt("final", lambda tx, sp: [just520], None, "520-byte element left as the result")
         self.attempt("plain_drop", lambda tx, sp: [big], ERR_PUSH_SIZE, "no OP_CHECKSHRINCS*: the 520-byte limit stays")
         self.attempt("success_wins", lambda tx, sp: [big, big], None, "an undefined OP_SUCCESSx still succeeds")
+
+        self.log.info("Relay (a SHRINCSnet policy): items of up to 5778 bytes in a tapscript with OP_CHECKSHRINCS*")
+        stateless = self.build("single", sig(a, "single", SIGHASH_ALL, stateless=True))
+        assert_equal(len(stateless.wit.vtxinwit[0].scriptWitness.stack[0]), 5778)
+        txid = node.sendrawtransaction(stateless.serialize().hex())
+        self.sync_mempools(self.connected)
+        block = self.generate(node, 1, sync_fun=lambda: self.sync_blocks(self.connected))[0]
+        assert txid in node.getblock(block)["tx"]
+        self.log.info("  a stateless SHRINCS signature with its hash type (5778 bytes) relays and is mined")
+        res = self.mempool_result(node, self.build("drop", lambda tx, sp: [b"\x01" * 5778]))
+        assert res["allowed"], res
+        res = self.mempool_result(node, self.build("drop", lambda tx, sp: [b"\x01" * 5779]))
+        assert not res["allowed"] and NONSTD_WITNESS in res["reject-reason"], res
+        self.log.info("  a 5778-byte item is standard there, a 5779-byte one is not")
+        res = self.mempool_result(node, self.build("plain_drop", lambda tx, sp: [b"\x01" * 81]))
+        assert not res["allowed"] and NONSTD_WITNESS in res["reject-reason"], res
+        self.log.info("  without OP_CHECKSHRINCS*, the 80-byte limit of tapscript stays")
 
         self.log.info("P2MR's PQC leaf version (0xc2) is not tapscript: HashCover does not change it")
 

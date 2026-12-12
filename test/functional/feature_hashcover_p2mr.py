@@ -324,7 +324,10 @@ class HashCoverP2MRTest(BitcoinTestFramework):
         self.log.info("SHRINCS keys run in P2MR leaves")
         tree = Tree([("shrincs", CScript([sh_pk, OP_CHECKSHRINCS])),
                      ("shrincs2", CScript([sh_pk, OP_CHECKSHRINCS, pk, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]))])
-        utxos = self.fund(tree, 4)
+        utxos = self.fund(tree, 5)
+        res = self.mempool(self.build(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", 2)))
+        assert res["allowed"], res
+        self.log.info("  relay: a SHRINCS signature in a 0xc0 leaf with OP_CHECKSHRINCS* is standard (a SHRINCSnet policy)")
         self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", 0), None, "SHRINCS key, stateful signature")
         self.attempt(utxos, tree, "shrincs", shrincs_sig(tree, "shrincs", None), None, "SHRINCS key, stateless signature (5777 bytes)")
         self.attempt(utxos, tree, "shrincs", lambda tx, sp: [bytes([254]) + b"\x01" * 547], ERR_SHRINCS_SIG, "SHRINCS key, invalid signature")

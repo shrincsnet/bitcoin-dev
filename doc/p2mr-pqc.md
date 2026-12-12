@@ -223,7 +223,8 @@ unknown leaf versions, trees of a single leaf (other than of version `0xc0`, onc
 HashCover is active), unknown public key types, `OP_SUCCESSx`, an annex, stack
 elements of more than 197 bytes (the largest signature, of a 98-byte key with a
 hash type) in a spend of the ECC leaf version, and stack elements of more than 80
-bytes in a spend of leaf version `0xc0`, as in Taproot. Paying to a P2MR address is standard everywhere.
+bytes in a spend of leaf version `0xc0`, as in Taproot (5778 bytes if its script
+contains `OP_CHECKSHRINCS*`, see HashCover below). Paying to a P2MR address is standard everywhere.
 
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
@@ -289,11 +290,13 @@ activation height the opcodes are `OP_SUCCESSx` and P2MR leaves of version `0xc0
 are of an undefined version, as they are on a node without this version: it is a
 soft fork.
 
-**Relay.** As the BIP says, Bitcoin Core limits standard tapscript stack items
-to 80 bytes, so a spend with a SHRINCS signature is not relayed by nodes with
-default policy. A miner can still include it, and a node started with
-`-acceptnonstdtxn=1` takes it into its mempool from the block before the
-activation height.
+**Relay.** Bitcoin Core limits standard tapscript stack items to 80 bytes, and the
+HashCover BIP keeps that limit, so SHRINCS signatures would not relay. **SHRINCSnet
+relaxes it, as policy only:** in a spend through a leaf of version `0xc0` (of Taproot
+or of P2MR) whose script contains `OP_CHECKSHRINCS*`, stack items may be up to 5778
+bytes, the largest SHRINCS signature with its hash type. Other tapscripts keep the
+80-byte limit. Before HashCover is active the opcodes are `OP_SUCCESSx`, which
+mempools refuse anyway.
 
 `src/test/data/hashcover_script_assets.json` is the shared vector file of the
 reference implementation, unchanged. The `hashcover_tests` unit test runs all 86
