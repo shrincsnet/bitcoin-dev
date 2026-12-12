@@ -288,7 +288,7 @@ The design post does not settle these. The code picks one answer for each.
 | Tripwire trigger | a block spends an output with the Tripwire script |
 | When the ECC leaf version stops | from the block after the tripping one |
 | Tripwire key | hash to an X coordinate with SHA-512, see above |
-| SHRINCS | the draft at commit `f6ec72bce483`, which the post links |
+| SHRINCS | BIP draft 0.2.0 ([bitcoin/bips#2407][shrincs-bip]), commit `4a01ad55578d`; it verifies exactly as the commit `f6ec72bce483` that the post links |
 
 The PQC leaf version follows the conventions of the [CHECKSIGMUX draft][mux]
 (type byte, hash type that is always there, `key_version`, 6000-byte elements),
@@ -301,8 +301,8 @@ not offered.
 
 - **Not reviewed.** The SHRINCS and P-521 verifiers are new code, checked against
   the reference implementation of the SHRINCS draft and against an independent
-  Python implementation of P-521. SHRINCS itself is a draft with no finished
-  security proof.
+  Python implementation of P-521. SHRINCS itself is a draft BIP, and its
+  security analysis is new.
 - **No signing in the node.** The wallet, descriptors, PSBT and `signrawtransaction`
   know nothing of P2MR. The wallet can pay to a P2MR address and nothing else.
   The only signers are the test-only ones in `test/functional/test_framework`.
@@ -321,5 +321,6 @@ not offered.
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
 [leaves]: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
 [bip360]: https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki
-[shrincs]: https://github.com/SHRINCS/shrincs-bip/blob/f6ec72bce4835a4b881a759c464c34c1aeb6d7a8/SHRINCS.md
+[shrincs]: https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md
+[shrincs-bip]: https://github.com/bitcoin/bips/pull/2407
 [mux]: https://github.com/pqc-workgroup/CHECKSIGMUX

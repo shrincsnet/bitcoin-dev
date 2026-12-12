@@ -13,8 +13,9 @@
  *
  * SHRINCS is a hash-based signature scheme with a compact stateful signing
  * path (FXMSS over WOTS+C) and a stateless fallback (an SLH-DSA variant),
- * both committed to by one 48-byte public key. This implements the draft at
- * https://github.com/SHRINCS/shrincs-bip, commit f6ec72bce4835a4b881a759c464c34c1aeb6d7a8.
+ * both committed to by one 48-byte public key. This implements the SHRINCS BIP
+ * draft 0.2.0 (https://github.com/bitcoin/bips/pull/2407), built from
+ * https://github.com/SHRINCS/shrincs-bip, commit 4a01ad55578d83931ffa4b29f6a8931691725a12.
  *
  * Only verification is implemented: nothing here handles secret data.
  */
