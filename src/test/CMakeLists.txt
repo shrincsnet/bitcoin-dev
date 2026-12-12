@@ -156,7 +156,7 @@ target_json_data_sources(test_bitcoin
   data/key_io_valid.json
   data/p2mr_hybrid_secp256k1_vectors.json
   data/p2mr_script_vectors.json
-  data/p521_schnorr_vectors.json
+  data/p521_ecdsa_vectors.json
   data/script_tests.json
   data/shrincs_vectors.json
   data/sighash.json

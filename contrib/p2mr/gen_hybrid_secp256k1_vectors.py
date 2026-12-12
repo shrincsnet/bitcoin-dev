@@ -6,7 +6,7 @@
 
 The key types (see doc/p2mr-pqc.md):
 - PQC leaf version 0xc2, type 0x07: SHRINCS + P-521 + secp256k1 (147-byte key);
-- ECC leaf version 0xc4, 98-byte key: P-521 + secp256k1, with key_version 0x06.
+- ECC leaf version 0xc4, 99-byte key: P-521 + secp256k1, with key_version 0x06.
 
 Everything is deterministic: running this again writes the same file.
 
@@ -54,7 +54,7 @@ AMOUNT = 100_000
 FEE = 1_000
 
 ERR_SECP256K1 = "Invalid secp256k1 Schnorr signature of a P2MR hybrid key"
-ERR_P521 = "Invalid P-521 Schnorr signature"
+ERR_P521 = "Invalid P-521 ECDSA signature"
 ERR_SHRINCS = "Invalid SHRINCS signature"
 
 
@@ -139,7 +139,7 @@ def main():
         parts["secp256k1_msg"] = sighash if secp_msg is None else secp_msg
         parts["secp256k1_sig"] = sign_secp256k1(secp_seckey, parts["secp256k1_msg"])
         parts["p521_msg"] = sighash + parts["secp256k1_sig"] if p521_msg is None else p521_msg(parts)
-        parts["p521_sig"] = p521.sign_schnorr(p521_seckey, parts["p521_msg"])
+        parts["p521_sig"] = p521.sign_ecdsa(p521_seckey, parts["p521_msg"])
         if pqc:
             parts["shrincs_msg"] = sighash + parts["secp256k1_sig"] + parts["p521_sig"] if shrincs_msg is None else shrincs_msg(parts)
             parts["shrincs_state_ctr"] = shrincs_key.counter
@@ -148,18 +148,18 @@ def main():
 
     add("PQC 0x07, SIGHASH_ALL", "pqc", SIGHASH_ALL, lambda m: chained(m))
     add("PQC 0x07, SIGHASH_SINGLE|ANYONECANPAY", "pqc", SIGHASH_SINGLE | SIGHASH_ANYONECANPAY, lambda m: chained(m))
-    add("ECC 98-byte key, SIGHASH_DEFAULT (196-byte signature)", "ecc", SIGHASH_DEFAULT, lambda m: chained(m, pqc=False))
-    add("ECC 98-byte key, SIGHASH_ALL (197-byte signature)", "ecc", SIGHASH_ALL, lambda m: chained(m, pqc=False))
+    add("ECC 99-byte key, SIGHASH_DEFAULT (196-byte signature)", "ecc", SIGHASH_DEFAULT, lambda m: chained(m, pqc=False))
+    add("ECC 99-byte key, SIGHASH_ALL (197-byte signature)", "ecc", SIGHASH_ALL, lambda m: chained(m, pqc=False))
     add("invalid: PQC 0x07, P-521 signs the bare sighash", "pqc", SIGHASH_ALL,
         lambda m: chained(m, p521_msg=lambda p: m), ERR_P521)
     add("invalid: PQC 0x07, SHRINCS does not sign the secp256k1 signature", "pqc", SIGHASH_ALL,
         lambda m: chained(m, shrincs_msg=lambda p: m + p["p521_sig"]), ERR_SHRINCS)
-    add("invalid: ECC 98-byte key, P-521 signs the bare sighash", "ecc", SIGHASH_DEFAULT,
+    add("invalid: ECC 99-byte key, P-521 signs the bare sighash", "ecc", SIGHASH_DEFAULT,
         lambda m: chained(m, p521_msg=lambda p: m, pqc=False), ERR_P521)
-    # The sighash of key_version 0, the one of a 66-byte key, in place of 0x06.
+    # The sighash of key_version 0, the one of a 67-byte key, in place of 0x06.
     tx0 = unsigned_tx(len(vectors))
     sighash0 = p2mr_sighash(tx0, [spent], SIGHASH_DEFAULT, 0, tree.leaves["ecc"], key_version=0)
-    add("invalid: ECC 98-byte key, signed with key_version 0", "ecc", SIGHASH_DEFAULT,
+    add("invalid: ECC 99-byte key, signed with key_version 0", "ecc", SIGHASH_DEFAULT,
         lambda m: chained(sighash0, pqc=False), ERR_SECP256K1)
 
     out = {
@@ -178,7 +178,7 @@ def main():
             "shrincs_seckey": shrincs_key.seckey.hex(),
             "shrincs_pubkey": shrincs_key.pubkey.hex(),
             "pqc_pubkey_0x07": pqc_key.hex(),
-            "ecc_pubkey_98": ecc_key.hex(),
+            "ecc_pubkey_99": ecc_key.hex(),
         },
         "vectors": vectors,
     }

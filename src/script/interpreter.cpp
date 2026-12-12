@@ -411,6 +411,23 @@ static P2MRKeyType GetP2MRKeyType(SigVersion sigversion, const valtype& pubkey)
     return P2MRKeyType::UNKNOWN;
 }
 
+/** The P-521 part of a valid signature for a known P2MR key, or an empty span if the key has no P-521 key. */
+static std::span<const unsigned char> GetP2MRP521Signature(std::span<const unsigned char> sig, const valtype& pubkey, SigVersion sigversion)
+{
+    size_t offset{0};
+    if (sigversion == SigVersion::P2MR_ECC) {
+        if (pubkey.size() == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE) offset = SECP256K1_SCHNORR_SIGNATURE_SIZE;
+    } else {
+        switch (pubkey[0]) {
+        case P2MR_PQC_KEY_HYBRID: break;
+        case P2MR_PQC_KEY_HYBRID_SECP256K1: offset = SECP256K1_SCHNORR_SIGNATURE_SIZE; break;
+        default: return {};
+        }
+    }
+    assert(sig.size() >= offset + p521::SIGNATURE_SIZE);
+    return sig.subspan(offset, p521::SIGNATURE_SIZE);
+}
+
 static bool EvalChecksigP2MR(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     /*
@@ -436,6 +453,12 @@ static bool EvalChecksigP2MR(const valtype& sig, const valtype& pubkey, ScriptEx
     case P2MRKeyType::KNOWN:
         if (success && !checker.CheckP2MRSignature(sig, pubkey, sigversion, execdata, serror)) {
             return false; // serror is set
+        }
+        // ECDSA signatures are malleable: (r, n - s) is valid if (r, s) is. Consensus
+        // accepts both; policy requires the low s, as for ECDSA in legacy scripts.
+        if (success && (flags & SCRIPT_VERIFY_LOW_S)) {
+            const auto p521_sig{GetP2MRP521Signature(sig, pubkey, sigversion)};
+            if (!p521_sig.empty() && !p521::IsLowS(p521_sig)) return set_error(serror, SCRIPT_ERR_SIG_HIGH_S);
         }
         return true;
     case P2MRKeyType::MALFORMED:
@@ -1719,8 +1742,8 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         break;
     case SigVersion::P2MR_ECC:
         ext_flag = 1;
-        // key_version is 0 for 66-byte P-521 keys, as in BIP 342, and the bitmask of
-        // the schemes for 98-byte P-521+secp256k1 keys, so that a signature for one
+        // key_version is 0 for 67-byte P-521 keys, as in BIP 342, and the bitmask of
+        // the schemes for 99-byte P-521+secp256k1 keys, so that a signature for one
         // kind of key does not sign for the other.
         assert(key_version == 0 || key_version == P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1);
         break;
@@ -1977,9 +2000,9 @@ bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<con
 }
 
 template <class T>
-bool GenericTransactionSignatureChecker<T>::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
+bool GenericTransactionSignatureChecker<T>::VerifyP521ECDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
 {
-    return p521::VerifySchnorr(msg, sig, pubkey);
+    return p521::VerifyECDSA(msg, sig, pubkey);
 }
 
 /** Whether a SHRINCS signature can have this size. */
@@ -2068,7 +2091,7 @@ bool GenericTransactionSignatureChecker<T>::CheckP2MRSignature(std::span<const u
     std::vector<unsigned char> msg{sighash.begin(), sighash.end()};
     if (!p521_pubkey.empty()) {
         msg.insert(msg.end(), secp256k1_sig.begin(), secp256k1_sig.end());
-        if (!VerifyP521SchnorrSignature(p521_sig, p521_pubkey, msg)) return set_error(serror, SCRIPT_ERR_P521_SIG);
+        if (!VerifyP521ECDSASignature(p521_sig, p521_pubkey, msg)) return set_error(serror, SCRIPT_ERR_P521_SIG);
     }
     if (!shrincs_pubkey.empty()) {
         msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());

@@ -9,15 +9,17 @@
 #include <span>
 
 /**
- * Verification of Schnorr signatures over the NIST curve P-521 (secp521r1).
+ * Verification of ECDSA signatures over the NIST curve P-521 (secp521r1), with
+ * SHA-512, as in FIPS 186-5 (ECDSA-P521-SHA512). See doc/p2mr-pqc.md.
+ *  - public keys are 67-byte compressed SEC 1 points: 0x02 or 0x03 (the parity of
+ *    Y) followed by the 66-byte big-endian X coordinate;
+ *  - signatures are the 66-byte big-endian r followed by the 66-byte s (the fixed
+ *    size form of IEEE P1363 and WebCrypto, not DER);
+ *  - the digest is z = int(SHA512(message)). It is 512 bits, fewer than the 521
+ *    bits of the order of the curve, so it is used whole and needs no reduction.
  *
- * The scheme is BIP 340 carried over to P-521, see doc/p2mr-pqc.md:
- *  - public keys are the 66-byte big-endian X coordinate of a point with even Y;
- *  - signatures are the 66-byte X coordinate of R followed by the 66-byte s;
- *  - the challenge is SHA-512 based: e = int(H(bytes(r) || bytes(P) || m)), where
- *    H is the tagged hash SHA512(SHA512(tag) || SHA512(tag) || x) with the tag
- *    "P521Schnorr/challenge". The order of the curve is larger than 2^512, so e
- *    needs no reduction.
+ * Both s and n - s are valid: verification does not require a low s. IsLowS()
+ * tells which a signature has, for policy.
  *
  * Only verification is implemented. It handles public data only and is not
  * constant time.
@@ -26,23 +28,27 @@ namespace p521 {
 
 /** Size of a field element, coordinate or scalar: ceil(521 / 8). */
 inline constexpr size_t ELEMENT_SIZE{66};
-/** Size of an x-only public key. */
-inline constexpr size_t PUBKEY_SIZE{ELEMENT_SIZE};
+/** Size of a compressed public key. */
+inline constexpr size_t PUBKEY_SIZE{1 + ELEMENT_SIZE};
 /** Size of a signature. */
 inline constexpr size_t SIGNATURE_SIZE{2 * ELEMENT_SIZE};
 
-/** Whether pubkey is the X coordinate of a point on the curve. */
+/** Whether pubkey is a compressed public key of a point on the curve. */
 bool IsValidPubKey(std::span<const unsigned char> pubkey);
 
 /**
- * Verify a Schnorr signature.
+ * Verify an ECDSA signature.
  *
- * @return true if and only if sig is a valid signature of message under pubkey.
- *         Malformed input of any size is rejected, never an error.
+ * @return true if and only if sig is a valid signature of message under pubkey,
+ *         whether its s is low or high. Malformed input of any size is rejected,
+ *         never an error.
  */
-bool VerifySchnorr(std::span<const unsigned char> message,
-                   std::span<const unsigned char> sig,
-                   std::span<const unsigned char> pubkey);
+bool VerifyECDSA(std::span<const unsigned char> message,
+                 std::span<const unsigned char> sig,
+                 std::span<const unsigned char> pubkey);
+
+/** Whether sig is SIGNATURE_SIZE bytes with an s of at most n / 2 (rounded down). */
+bool IsLowS(std::span<const unsigned char> sig);
 
 } // namespace p521
 

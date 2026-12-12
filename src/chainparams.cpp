@@ -47,8 +47,8 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
 
     if (const auto tripwire_key{args.GetArg("-testp2mrtripwirekey")}) {
         const auto key{TryParseHex<uint8_t>(*tripwire_key)};
-        if (!key || key->size() != 66) {
-            throw std::runtime_error(strprintf("-testp2mrtripwirekey must be 66 bytes of hex, not '%s'.", *tripwire_key));
+        if (!key || key->size() != 67) {
+            throw std::runtime_error(strprintf("-testp2mrtripwirekey must be 67 bytes of hex, not '%s'.", *tripwire_key));
         }
         options.p2mr_tripwire_key = *key;
     }

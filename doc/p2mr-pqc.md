@@ -8,7 +8,7 @@ design of [Design for a Bitcoin cryptography upgrade][design] (Delving Bitcoin,
   scripts with no key path;
 - a **PQC leaf version** whose signatures are [SHRINCS][shrincs], or a hybrid of
   SHRINCS and P-521, or a hybrid of SHRINCS, P-521 and secp256k1;
-- an **ECC leaf version** whose signatures are Schnorr signatures over the NIST
+- an **ECC leaf version** whose signatures are ECDSA signatures over the NIST
   curve P-521 (secp521r1), or a hybrid of P-521 and secp256k1;
 - a **Tripwire** that disables the ECC leaf version.
 
@@ -24,6 +24,12 @@ P2MR from its activation height: key type `0x07` was an unknown (anyone-can-spen
 type before, and 98-byte keys of the ECC leaf version were unknown too. There is
 no new deployment. A signet that ran the earlier rules must be started again from
 a new genesis (or a new `signetchallenge`), with all nodes on this version.
+
+**Signet reset: P-521 is ECDSA.** P-521 signatures were Schnorr signatures (BIP 340
+carried over to P-521, with 66-byte x-only keys). They are now ECDSA with SHA-512,
+with 67-byte compressed keys, in both leaf versions. Every P-521 key, signature,
+key size and the Tripwire output change. There is no deployment for this either:
+a signet that ran the Schnorr rules must be started again.
 
 The design post is a sketch, not a specification. Where it leaves a choice open,
 this document says what the code does: those choices are this branch's own, and
@@ -88,8 +94,8 @@ The first byte of a public key is its type:
 | Type | Schemes | Public key | Size |
 |---|---|---|---|
 | `0x01` | SHRINCS | type, 48-byte SHRINCS key | 49 |
-| `0x03` | SHRINCS + P-521 | type, 48-byte SHRINCS key, 66-byte P-521 key | 115 |
-| `0x07` | SHRINCS + P-521 + secp256k1 | type, 48-byte SHRINCS key, 66-byte P-521 key, 32-byte x-only secp256k1 key | 147 |
+| `0x03` | SHRINCS + P-521 | type, 48-byte SHRINCS key, 67-byte compressed P-521 key | 116 |
+| `0x07` | SHRINCS + P-521 + secp256k1 | type, 48-byte SHRINCS key, 67-byte compressed P-521 key, 32-byte x-only secp256k1 key | 148 |
 
 The type is a bitmask of the schemes: `0x01` SHRINCS, `0x02` P-521, `0x04`
 secp256k1. Keys go strongest first; signatures go weakest first.
@@ -99,9 +105,9 @@ secp256k1. Keys go strongest first; signatures go weakest first.
 - Every other type (`0x02`, `0x04`, `0x05`, `0x06`, ...) is an unknown public key
   type, as in BIP 342: a check with a
   non-empty signature succeeds. This is how later soft forks add schemes. It is
-  non-standard. Note that a bare 66-byte P-521 key starts with `0x00` or `0x01`:
-  in this leaf version it is an unknown key or an invalid SHRINCS key, never a
-  P-521 key.
+  non-standard. Note that a bare 67-byte P-521 key starts with `0x02` or `0x03`:
+  in this leaf version it is an unknown key or an invalid SHRINCS+P-521 key, never
+  a P-521 key.
 - An empty key fails the script. An empty signature makes the check false, as in
   BIP 342.
 
@@ -116,14 +122,14 @@ another. Call its hash `m`.
 - **SHRINCS key (`0x01`):** the signature is a SHRINCS signature of the 32 bytes
   `m`, with an empty context, then the hash type. A SHRINCS signature is 548 to
   4619 bytes when stateful and 5777 bytes when stateless.
-- **Hybrid key (`0x03`):** the signature is a 132-byte P-521 Schnorr signature
+- **Hybrid key (`0x03`):** the signature is a 132-byte P-521 ECDSA signature
   `e` of `m`, then a SHRINCS signature of the 164 bytes `m || e` with an empty
   context, then the hash type. Both must verify. This is the "sequential
   combiner" of [Separate leaf types for ECC and PQC scripts][leaves]: forging
   takes breaking both schemes, and replacing the P-521 part of a transaction's
   signature takes the SHRINCS key.
 - **SHRINCS + P-521 + secp256k1 key (`0x07`):** the signature is a 64-byte BIP 340
-  signature `k` of `m`, then a 132-byte P-521 Schnorr signature `e` of the 96 bytes
+  signature `k` of `m`, then a 132-byte P-521 ECDSA signature `e` of the 96 bytes
   `m || k`, then a SHRINCS signature of the 228 bytes `m || k || e` with an empty
   context, then the hash type. All three must verify. The secp256k1 key must be a
   valid BIP 340 x-only key, or the check fails.
@@ -132,7 +138,7 @@ The general rule, of which the three types are cases: **the signatures go weakes
 first (secp256k1, P-521, SHRINCS, of those the key has), and each signs `m`
 followed by every signature byte before it.** They are checked in that order, and
 the first that fails fails the script with its own error (`Invalid secp256k1
-Schnorr signature of a P2MR hybrid key`, `Invalid P-521 Schnorr signature`,
+Schnorr signature of a P2MR hybrid key`, `Invalid P-521 ECDSA signature`,
 `Invalid SHRINCS signature`). Replacing the signature of a weaker scheme takes the
 keys of all the stronger ones.
 
@@ -153,17 +159,17 @@ is its type:
 
 | Key size | Public key | Signature | `key_version` |
 |---|---|---|---|
-| 66 | x-only P-521 key | P521(`m`) [‖ ht]: 132 or 133 bytes | `0x00` |
-| 98 | x-only P-521 key ‖ x-only secp256k1 key | BIP340(`m`) ‖ P521(`m‖k`) [‖ ht]: 196 or 197 bytes | `0x06` |
+| 67 | compressed P-521 key | P521(`m`) [‖ ht]: 132 or 133 bytes | `0x00` |
+| 99 | compressed P-521 key ‖ x-only secp256k1 key | BIP340(`m`) ‖ P521(`m‖k`) [‖ ht]: 196 or 197 bytes | `0x06` |
 | any other non-zero | unknown public key type | | |
 
 - The hash type is there if the signature is one byte longer than without it,
   and must not be `0x00` then, as in BIP 342.
-- For a 98-byte key, the signature is a 64-byte BIP 340 signature `k` of `m`, then
-  a 132-byte P-521 Schnorr signature of the 96 bytes `m || k`: the rule of the PQC
+- For a 99-byte key, the signature is a 64-byte BIP 340 signature `k` of `m`, then
+  a 132-byte P-521 ECDSA signature of the 96 bytes `m || k`: the rule of the PQC
   leaf version. Both must verify, secp256k1 first. `key_version` is `0x06`, the
-  bitmask of P-521 and secp256k1, so that a signature for a 66-byte key is never
-  valid for a 98-byte one and the other way around.
+  bitmask of P-521 and secp256k1, so that a signature for a 67-byte key is never
+  valid for a 99-byte one and the other way around.
 - Stack elements are at most 520 bytes.
 
 This leaf version has no post-quantum key, and the PQC leaf version has no key
@@ -171,30 +177,51 @@ that P-521 (or P-521 and secp256k1) alone signs for. A script is therefore in on
 disabling the ECC leaf version disables every ECC-only spending path at once.
 **Every output is expected to have a PQC leaf as well.**
 
-### Schnorr signatures over P-521
+### ECDSA signatures over P-521
 
-BIP 340 with these changes. `p` is the field size `2^521 - 1`, `n` the order of
-the curve, `G` its generator, and numbers are 66 bytes, big-endian.
+ECDSA as in FIPS 186-5 / SEC 1, over P-521 with SHA-512 (ECDSA-P521-SHA512, as in
+WebCrypto and OpenSSL). `p` is the field size `2^521 - 1`, `n` the order of the
+curve, `G` its generator, and numbers are 66 bytes, big-endian.
 
-- A public key is the X coordinate of a point with an even Y coordinate.
-- Tagged hashes use SHA-512: `hash_tag(x) = SHA512(SHA512(tag) || SHA512(tag) || x)`.
-- To verify a signature `(r, s)` of `m` under the key `P`: fail if `r >= p`,
-  `s >= n` or `P` is not on the curve. Let
-  `e = int(hash_"P521Schnorr/challenge"(bytes(r) || bytes(P) || m))`. No
-  reduction is needed, as `n > 2^512`. Let `R = s*G - e*P`. Fail if `R` is the
-  point at infinity, has an odd Y coordinate, or `x(R) != r`.
+- A public key is a **67-byte compressed SEC 1 point**: `0x02` (even Y) or `0x03`
+  (odd Y), then the X coordinate. Any other prefix, an X coordinate that is not
+  below `p` or not on the curve, and any other size fail the check. Uncompressed
+  keys are not accepted.
+- A signature is the **132-byte `r || s`**, each 66 bytes (the fixed-size form of
+  IEEE P1363 and WebCrypto), not DER.
+- To verify a signature `(r, s)` of a message `M` (`m`, or `m` followed by the
+  signatures before it, see above) under the key `Q`: fail unless `0 < r < n` and
+  `0 < s < n`. Let `z = int(SHA512(M))`: it is 512 bits, fewer than the 521 of `n`,
+  so it is used whole. Let `w = s^-1 mod n`, `u1 = z*w mod n`, `u2 = r*w mod n` and
+  `R = u1*G + u2*Q`. Fail if `R` is the point at infinity or `x(R) mod n != r`.
+
+**Low s is policy, not consensus.** ECDSA signatures are malleable: if `(r, s)` is
+valid, so is `(r, n - s)`. Consensus accepts both. The mempool, as for ECDSA in
+legacy scripts, refuses a spend whose P-521 signature has `s > n / 2`
+(`SCRIPT_VERIFY_LOW_S`, "Non-canonical signature: S value is unnecessarily
+high"), in both leaf versions. In a hybrid signature of the PQC leaf version the
+SHRINCS signature covers the P-521 one, so only the holder of the SHRINCS key can
+change `s` there; a bare P-521 or P-521+secp256k1 signature in the ECC leaf version
+can be changed by anyone, which changes the wtxid but not the txid.
 
 Signing is not part of the consensus rules. The reference signer,
-`test/functional/test_framework/crypto/p521.py`, derives the nonce from 1024 bits
-of hash output so that its bias modulo the 521-bit order is negligible.
+`test/functional/test_framework/crypto/p521.py`, takes its nonces from RFC 6979
+with HMAC-SHA512 (checked against the P-521/SHA-512 example of RFC 6979 appendix
+A.2.7) and returns the low `s`. Signers must not take the nonce from 512 bits of
+hash output reduced modulo `n`: its top bits would be biased (CVE-2024-31497).
+`src/test/data/p521_ecdsa_vectors.json`, written by
+`contrib/p2mr/gen_p521_ecdsa_vectors.py`, has valid and invalid signatures, with
+high and low `s`, whose verdicts were checked against OpenSSL.
 
 ## The Tripwire
 
 The Tripwire output is the P2MR output with two leaves, both `<K> OP_CHECKSIG` of
-the ECC leaf version, where `K` is an x-only P-521 key with no known secret key:
-the first of `SHA512("P2MR/Tripwire/P-521" || i)`, for the byte `i = 0, 1, ...`,
-that is the X coordinate of a point on the curve (`i = 0`):
+the ECC leaf version, where `K` is a compressed P-521 key with no known secret key:
+the point with an even Y (prefix `0x02`) whose X coordinate is the first of
+`SHA512("P2MR/Tripwire/P-521" || i)`, for the byte `i = 0, 1, ...`, that is the X
+coordinate of a point on the curve (`i = 0`):
 
+    02
     0000bfe86a12f143db5220fa5bd86835014a0e76e7cfa755febe50605ecd89c1b2
     5cec53c71b436fe869b5f23ef380e0b85791fde78ff190f76f9341a05414474ad8
 
@@ -221,7 +248,7 @@ and refuses new ones.
 On a network where P2MR is active, these are valid in a block but not relayed:
 unknown leaf versions, trees of a single leaf (other than of version `0xc0`, once
 HashCover is active), unknown public key types, `OP_SUCCESSx`, an annex, stack
-elements of more than 197 bytes (the largest signature, of a 98-byte key with a
+elements of more than 197 bytes (the largest signature, of a 99-byte key with a
 hash type) in a spend of the ECC leaf version, and stack elements of more than 80
 bytes in a spend of leaf version `0xc0`, as in Taproot (5778 bytes if its script
 contains `OP_CHECKSHRINCS*`, see HashCover below). Paying to a P2MR address is standard everywhere.
@@ -333,7 +360,7 @@ the Tripwire is tripped.
 To see the Tripwire work on a test network, give every node a key you have the
 secret key of:
 
-    testp2mrtripwirekey=<66-byte x-only P-521 public key, hex>
+    testp2mrtripwirekey=<67-byte compressed P-521 public key, hex>
 
 This changes the consensus rules of the network: do it on all nodes or none.
 
@@ -363,13 +390,13 @@ The design post does not settle these. The code picks one answer for each.
 
 | Question | Here |
 |---|---|
-| P-521 signature scheme | Schnorr, BIP 340 carried over, with SHA-512 tagged hashes |
+| P-521 signature scheme | ECDSA with SHA-512; 67-byte compressed keys; 132-byte `r ‖ s` signatures; low `s` required by policy only |
 | Leaf version numbers | `0xc2` for PQC, `0xc4` for ECC |
 | How a PQC key says what it is | first byte, a bitmask: `0x01` SHRINCS, `0x03` SHRINCS+P-521, `0x07` SHRINCS+P-521+secp256k1 |
 | Hybrid signature | sequential combiner: weakest first, each part signs the message and the signatures before it |
 | Hash type in the PQC leaf version | a byte that is always there |
 | SHRINCS context | empty |
-| `key_version` | the key type in the PQC leaf version; 0 for 66-byte keys and `0x06` for 98-byte keys in the ECC one |
+| `key_version` | the key type in the PQC leaf version; 0 for 67-byte keys and `0x06` for 99-byte keys in the ECC one |
 | secp256k1 | only as the weakest part of a hybrid key, BIP 340 over the 32-byte message |
 | Element size limit in the PQC leaf version | 6000 bytes |
 | Validation weight | 50 per signature check, as in BIP 342, for every scheme |
@@ -390,13 +417,13 @@ not offered.
 
 - **Not reviewed.** The SHRINCS and P-521 verifiers are new code, checked against
   the reference implementation of the SHRINCS draft and against an independent
-  Python implementation of P-521. SHRINCS itself is a draft BIP, and its
+  Python implementation of P-521, whose verdicts were checked against OpenSSL. SHRINCS itself is a draft BIP, and its
   security analysis is new.
 - **No signing in the node.** The wallet, descriptors, PSBT and `signrawtransaction`
   know nothing of P2MR. The wallet can pay to a P2MR address and nothing else.
   The only signers are the test-only ones in `test/functional/test_framework`.
-- **P-521 verification is slow:** about 0.9 ms per signature on one core of the
-  machine this was written on, some 30 times a secp256k1 Schnorr signature. By
+- **P-521 verification is slow:** about 0.7 ms per signature on one core of the
+  machine this was written on, some 25 times a secp256k1 Schnorr signature. By
   that figure, a block full of them (about 20,000) would take 15 to 20 seconds
   of CPU to check, spread over the script threads; this was not measured. SHRINCS takes about 0.1 ms (stateful) to 0.6 ms
   (stateless) with the portable SHA-256, less with SHA-NI. The validation weight

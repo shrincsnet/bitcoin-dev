@@ -87,7 +87,7 @@ FEE = 20_000
 ANYONE = "raw(51)"
 
 ERR_SHRINCS = "Invalid SHRINCS signature"
-ERR_P521 = "Invalid P-521 Schnorr signature"
+ERR_P521 = "Invalid P-521 ECDSA signature"
 ERR_SECP256K1 = "Invalid secp256k1 Schnorr signature of a P2MR hybrid key"
 ERR_SIG_SIZE = "Invalid signature size for the type of the public key"
 ERR_HASHTYPE = "Invalid Schnorr signature hash type"
@@ -108,6 +108,7 @@ NONSTD_LEAF_VERSION = "Taproot version reserved for soft-fork upgrades"
 NONSTD_OP_SUCCESS = "OP_SUCCESSx reserved for soft-fork upgrades"
 NONSTD_DEPTH_ZERO = "P2MR script trees of a single leaf are reserved for soft-fork upgrades"
 NONSTD_WITNESS = "bad-witness-nonstandard"
+NONSTD_HIGH_S = "Non-canonical signature: S value is unnecessarily high"
 NONSTD_WITNESS_VERSION = "Witness version reserved for soft-fork upgrades"
 
 # A spend to test.
@@ -252,8 +253,8 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_hybrid_2of3", CScript([e_hybrid1, OP_CHECKSIG, e_hybrid2, OP_CHECKSIGADD, self.p521_pubkey2, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]), ecc),
             ("ecc_hybrid_not", CScript([e_hybrid1, OP_CHECKSIG, OP_NOT]), ecc),
             ("ecc_hybrid_bad_secp", CScript([e_hybrid_bad_secp, OP_CHECKSIG]), ecc),
-            ("ecc_97_byte_key", CScript([e_hybrid1[:-1], OP_CHECKSIG]), ecc),
-            ("ecc_99_byte_key", CScript([e_hybrid1 + b"\x00", OP_CHECKSIG]), ecc),
+            ("ecc_98_byte_key", CScript([e_hybrid1[:-1], OP_CHECKSIG]), ecc),
+            ("ecc_100_byte_key", CScript([e_hybrid1 + b"\x00", OP_CHECKSIG]), ecc),
             ("ecc_unknown_key", CScript([bytes(32), OP_CHECKSIG]), ecc),
             ("ecc_shrincs_key", CScript([k_shrincs1, OP_CHECKSIG]), ecc),
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
@@ -334,12 +335,17 @@ class P2MRTest(BitcoinTestFramework):
             Case("hybrid, stateless: the largest signature", "pqc_hybrid", hybrid(stateless=True)),
             Case("hybrid, P-521 signature changed", "pqc_hybrid", changed(hybrid(), lambda sig: flip(sig, 100)), ERR_P521),
             Case("hybrid, SHRINCS signature changed", "pqc_hybrid", changed(hybrid(), lambda sig: flip(sig, 200)), ERR_SHRINCS),
-            Case("hybrid, SHRINCS signature does not cover the P-521 one", "pqc_hybrid", lambda s: [p521.sign_schnorr(e1, s.sighash(ALL, HY)) + s2.sign(s.sighash(ALL, HY)) + b"\x01"], ERR_SHRINCS),
-            Case("hybrid, another valid P-521 signature in place", "pqc_hybrid", lambda s: [p521.sign_schnorr(e1, s.sighash(ALL, HY), aux=bytes([1]) * 32) + hybrid_parts(s)[1] + b"\x01"], ERR_SHRINCS),
+            Case("hybrid, SHRINCS signature does not cover the P-521 one", "pqc_hybrid", lambda s: [p521.sign_ecdsa(e1, s.sighash(ALL, HY)) + s2.sign(s.sighash(ALL, HY)) + b"\x01"], ERR_SHRINCS),
+            Case("hybrid, another valid P-521 signature in place", "pqc_hybrid", lambda s: [p521.sign_ecdsa(e1, s.sighash(ALL, HY), extra=b"\x01") + hybrid_parts(s)[1] + b"\x01"], ERR_SHRINCS),
             Case("hybrid, signatures in the other order", "pqc_hybrid", lambda s: [hybrid_parts(s)[1] + hybrid_parts(s)[0] + b"\x01"], ERR_P521),
             Case("hybrid, SHRINCS signature alone", "pqc_hybrid", shrincs(s2, key_version=HY), ERR_SIG_SIZE),
             Case("hybrid, SHRINCS signature alone, long enough", "pqc_hybrid", shrincs(s2, key_version=HY, stateless=True), ERR_SIG_SIZE),
-            Case("hybrid, P-521 signature alone", "pqc_hybrid", lambda s: [p521.sign_schnorr(e1, s.sighash(ALL, HY)) + b"\x01"], ERR_SIG_SIZE),
+            # A high s in a hybrid signature: the SHRINCS signature covers the P-521 one,
+            # so only the holder of the SHRINCS key can make one.
+            Case("hybrid, high s, SHRINCS signature of it", "pqc_hybrid",
+                 lambda s: (lambda m, e: [e + s2.sign(m + e) + b"\x01"])(s.sighash(ALL, HY), p521.high_s(p521.sign_ecdsa(e1, s.sighash(ALL, HY)))), nonstandard=NONSTD_HIGH_S),
+            Case("hybrid, high s in place of the low s", "pqc_hybrid", changed(hybrid(), lambda sig: p521.high_s(sig[:P521]) + sig[P521:]), ERR_SHRINCS),
+            Case("hybrid, P-521 signature alone", "pqc_hybrid", lambda s: [p521.sign_ecdsa(e1, s.sighash(ALL, HY)) + b"\x01"], ERR_SIG_SIZE),
             Case("hybrid, signed as for a SHRINCS key", "pqc_hybrid", hybrid(key_version=SH), ERR_P521),
             Case("hybrid, no hash type", "pqc_hybrid", changed(hybrid(), lambda sig: sig[:-2] + b"\xff"), ERR_HASHTYPE),
             Case("hybrid, hash type 0", "pqc_hybrid", changed(hybrid(), lambda sig: sig[:-1] + b"\x00"), ERR_HASHTYPE),
@@ -355,7 +361,7 @@ class P2MRTest(BitcoinTestFramework):
             Case("hybrid secp256k1, P-521 signature of another key", "pqc_hybrid3", lambda s: [sign_pqc_hybrid_secp256k1(s3, e2, k1, s.sighash(ALL, H3), ALL)], ERR_P521),
             Case("hybrid secp256k1, SHRINCS signature of another key", "pqc_hybrid3", lambda s: [sign_pqc_hybrid_secp256k1(s1, e1, k1, s.sighash(ALL, H3), ALL)], ERR_SHRINCS),
             Case("hybrid secp256k1, P-521 signature does not cover the secp256k1 one", "pqc_hybrid3",
-                 lambda s: (lambda m, secp, p, sh: [secp + p521.sign_schnorr(e1, m) + s3.sign(m + secp + p521.sign_schnorr(e1, m)) + b"\x01"])(*hybrid3_parts(s)), ERR_P521),
+                 lambda s: (lambda m, secp, p, sh: [secp + p521.sign_ecdsa(e1, m) + s3.sign(m + secp + p521.sign_ecdsa(e1, m)) + b"\x01"])(*hybrid3_parts(s)), ERR_P521),
             Case("hybrid secp256k1, SHRINCS signature does not cover the secp256k1 one", "pqc_hybrid3",
                  lambda s: (lambda m, secp, p, sh: [secp + p + s3.sign(m + p) + b"\x01"])(*hybrid3_parts(s)), ERR_SHRINCS),
             Case("hybrid secp256k1, SHRINCS signature does not cover the P-521 one", "pqc_hybrid3",
@@ -363,7 +369,7 @@ class P2MRTest(BitcoinTestFramework):
             Case("hybrid secp256k1, another valid secp256k1 signature in place", "pqc_hybrid3",
                  lambda s: (lambda m, secp, p, sh: [sign_secp256k1(k1, m, aux=bytes([1]) * 32) + p + sh + b"\x01"])(*hybrid3_parts(s)), ERR_P521),
             Case("hybrid secp256k1, another valid P-521 signature in place", "pqc_hybrid3",
-                 lambda s: (lambda m, secp, p, sh: [secp + p521.sign_schnorr(e1, m + secp, aux=bytes([1]) * 32) + sh + b"\x01"])(*hybrid3_parts(s)), ERR_SHRINCS),
+                 lambda s: (lambda m, secp, p, sh: [secp + p521.sign_ecdsa(e1, m + secp, extra=b"\x01") + sh + b"\x01"])(*hybrid3_parts(s)), ERR_SHRINCS),
             Case("hybrid secp256k1, secp256k1 and P-521 signatures swapped", "pqc_hybrid3",
                  lambda s: (lambda m, secp, p, sh: [p + secp + sh + b"\x01"])(*hybrid3_parts(s)), ERR_SECP256K1),
             Case("hybrid secp256k1, without the secp256k1 signature", "pqc_hybrid3", lambda s: [hybrid3(stateless=True)(s)[0][SECP:]], ERR_SIG_SIZE),
@@ -398,7 +404,7 @@ class P2MRTest(BitcoinTestFramework):
             Case("unknown key type, empty signature", "pqc_unknown_key", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY),
             # The first byte of a P-521 key is 0 or 1. In the PQC leaf version that is its type:
             # an unknown one, or a SHRINCS key of the wrong size.
-            Case("P-521 key in the PQC leaf version", "pqc_p521_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY) if self.p521_pubkey1[0] == 0 else
+            Case("P-521 key in the PQC leaf version", "pqc_p521_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY) if self.p521_pubkey1[0] == 0x02 else
             Case("P-521 key in the PQC leaf version", "pqc_p521_key", lambda s: [b"\x01"], ERR_PUBKEY_SIZE),
             Case("SHRINCS key that is too short, empty signature", "pqc_short_shrincs_key", lambda s: [b""], ERR_PUBKEY_SIZE),
             Case("SHRINCS key that is too short, signature", "pqc_short_shrincs_key", lambda s: [bytes(549)], ERR_PUBKEY_SIZE),
@@ -425,16 +431,22 @@ class P2MRTest(BitcoinTestFramework):
             Case("P-521, signature of 134 bytes", "ecc_p521", changed(ecc(hash_type=ALL), lambda sig: sig + b"\x01"), ERR_SIG_SIZE, ecc=True),
             Case("P-521, signed as for a P-521+secp256k1 key", "ecc_p521", lambda s: [sign_ecc(e1, s.sighash(0, EH))], ERR_P521, ecc=True),
             Case("P-521, P-521+secp256k1 signature", "ecc_p521", ecc_hybrid(key_version=0), ERR_SIG_SIZE, ecc=True),
-            # The ECC leaf version, P-521+secp256k1 keys (98 bytes).
+            # ECDSA signatures are malleable: (r, n - s) is valid if (r, s) is. Consensus
+            # accepts a high s; policy does not.
+            Case("P-521, high s", "ecc_p521", changed(ecc(), p521.high_s), nonstandard=NONSTD_HIGH_S, ecc=True),
+            Case("P-521, high s, SIGHASH_ALL", "ecc_p521", changed(ecc(hash_type=ALL), lambda sig: p521.high_s(sig[:-1]) + sig[-1:]), nonstandard=NONSTD_HIGH_S, ecc=True),
+            Case("P-521, high s, changed", "ecc_p521", changed(ecc(), lambda sig: flip(p521.high_s(sig), 70)), ERR_P521, ecc=True),
+            # The ECC leaf version, P-521+secp256k1 keys (99 bytes).
             Case("P-521+secp256k1", "ecc_hybrid", ecc_hybrid(), ecc=True),
             Case("P-521+secp256k1, SIGHASH_ALL", "ecc_hybrid", ecc_hybrid(hash_type=ALL), ecc=True),
             Case("P-521+secp256k1, SIGHASH_SINGLE|ANYONECANPAY", "ecc_hybrid", ecc_hybrid(hash_type=SIGHASH_SINGLE | SIGHASH_ANYONECANPAY), ecc=True),
             Case("P-521+secp256k1, secp256k1 signature changed", "ecc_hybrid", changed(ecc_hybrid(), lambda sig: flip(sig, 10)), ERR_SECP256K1, ecc=True),
+            Case("P-521+secp256k1, high s", "ecc_hybrid", changed(ecc_hybrid(), lambda sig: sig[:SECP] + p521.high_s(sig[SECP:])), nonstandard=NONSTD_HIGH_S, ecc=True),
             Case("P-521+secp256k1, P-521 signature changed", "ecc_hybrid", changed(ecc_hybrid(), lambda sig: flip(sig, SECP + 70)), ERR_P521, ecc=True),
             Case("P-521+secp256k1, secp256k1 signature of another key", "ecc_hybrid", ecc_hybrid(secp_key=k2), ERR_SECP256K1, ecc=True),
             Case("P-521+secp256k1, P-521 signature of another key", "ecc_hybrid", ecc_hybrid(p521_key=e2), ERR_P521, ecc=True),
             Case("P-521+secp256k1, P-521 signature does not cover the secp256k1 one", "ecc_hybrid",
-                 lambda s: [sign_secp256k1(k1, s.sighash(0, EH)) + p521.sign_schnorr(e1, s.sighash(0, EH))], ERR_P521, ecc=True),
+                 lambda s: [sign_secp256k1(k1, s.sighash(0, EH)) + p521.sign_ecdsa(e1, s.sighash(0, EH))], ERR_P521, ecc=True),
             Case("P-521+secp256k1, another valid secp256k1 signature in place", "ecc_hybrid",
                  lambda s: [sign_secp256k1(k1, s.sighash(0, EH), aux=bytes([1]) * 32) + ecc_hybrid()(s)[0][SECP:]], ERR_P521, ecc=True),
             Case("P-521+secp256k1, signatures swapped", "ecc_hybrid", changed(ecc_hybrid(), lambda sig: sig[SECP:] + sig[:SECP]), ERR_SECP256K1, ecc=True),
@@ -451,8 +463,8 @@ class P2MRTest(BitcoinTestFramework):
             Case("P-521+secp256k1, 2 of 3", "ecc_hybrid_2of3", lambda s: ecc(e2)(s) + [b""] + ecc_hybrid()(s), ecc=True),
             Case("P-521+secp256k1, 2 of 3, two hybrid keys", "ecc_hybrid_2of3", lambda s: [b""] + ecc_hybrid(e2, k2, hash_type=ALL)(s) + ecc_hybrid()(s), ecc=True),
             Case("P-521+secp256k1, 2 of 3, signatures for the wrong keys", "ecc_hybrid_2of3", lambda s: [b""] + ecc_hybrid()(s) + ecc_hybrid(e2, k2)(s), ERR_SECP256K1, ecc=True),
-            Case("97-byte key in the ECC leaf version is an unknown key type", "ecc_97_byte_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
-            Case("99-byte key in the ECC leaf version is an unknown key type", "ecc_99_byte_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("98-byte key in the ECC leaf version is an unknown key type", "ecc_98_byte_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("100-byte key in the ECC leaf version is an unknown key type", "ecc_100_byte_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
             Case("P-521, empty signature", "ecc_p521", lambda s: [b""], ERR_EVAL_FALSE, ecc=True),
             Case("P-521, empty signature, negated", "ecc_not", lambda s: [b""], ecc=True),
             Case("P-521, SHRINCS signature", "ecc_p521", lambda s: [sign_pqc_shrincs(s1, s.sighash(ALL), ALL)], ERR_PUSH_SIZE, nonstandard=NONSTD_WITNESS, ecc=True),

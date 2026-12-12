@@ -131,12 +131,12 @@ bool CachingTransactionSignatureChecker::VerifyShrincsSignature(std::span<const 
     return true;
 }
 
-bool CachingTransactionSignatureChecker::VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
+bool CachingTransactionSignatureChecker::VerifyP521ECDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const
 {
     uint256 entry;
     m_signature_cache.ComputeEntryP521(entry, msg, sig, pubkey);
     if (m_signature_cache.Get(entry, !store)) return true;
-    if (!TransactionSignatureChecker::VerifyP521SchnorrSignature(sig, pubkey, msg)) return false;
+    if (!TransactionSignatureChecker::VerifyP521ECDSASignature(sig, pubkey, msg)) return false;
     if (store) m_signature_cache.Set(entry);
     return true;
 }

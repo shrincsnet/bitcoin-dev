@@ -110,6 +110,11 @@ constexpr Element CURVE_N{ParseHex(
     "01ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
     "fffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e9138"
     "6409")};
+//! n / 2, rounded down: the largest low s.
+constexpr Element HALF_N{ParseHex(
+    "00ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    "fffd28c343c1df97cb35bfe600a47b84d2e81ddae4dc44ce23d75db7db8f489c"
+    "3204")};
 
 /** Bit i (least significant first) of a big-endian number. */
 bool GetBit(Bytes be, unsigned i)
@@ -416,8 +421,8 @@ std::optional<Affine> ToAffine(const Jacobian& a)
     return Affine{Mul(a.x, zinv2), Mul(a.y, Mul(zinv, zinv2))};
 }
 
-/** The point with X coordinate x and even Y coordinate, if x is on the curve. */
-std::optional<Affine> LiftX(Bytes x_bytes)
+/** The point with X coordinate x and a Y coordinate of the given parity, if x is on the curve. */
+std::optional<Affine> LiftX(Bytes x_bytes, bool odd)
 {
     const auto x{FeFromBytes(x_bytes)};
     if (!x) return std::nullopt;
@@ -426,71 +431,237 @@ std::optional<Affine> LiftX(Bytes x_bytes)
     const Fe rhs{Add(Mul(Sub(Sqr(*x), Add(FE_ONE, Add(FE_ONE, FE_ONE))), *x), B)};
     auto y{Sqrt(rhs)};
     if (!y) return std::nullopt;
-    if (IsOdd(*y)) y = Negate(*y);
+    // When y is zero both parities are the same point, which has an even Y.
+    if (IsOdd(*y) != odd) {
+        if (IsZero(*y)) return std::nullopt;
+        y = Negate(*y);
+    }
     return Affine{*x, *y};
 }
 
-Element TaggedChallenge(Bytes r, Bytes pubkey, Bytes message)
+/** Parse a compressed public key. */
+std::optional<Affine> ParsePubKey(Bytes pubkey)
 {
-    static constexpr std::string_view TAG{"P521Schnorr/challenge"};
-    unsigned char tag_hash[CSHA512::OUTPUT_SIZE];
-    CSHA512().Write(reinterpret_cast<const unsigned char*>(TAG.data()), TAG.size()).Finalize(tag_hash);
-    unsigned char hash[CSHA512::OUTPUT_SIZE];
-    CSHA512()
-        .Write(tag_hash, sizeof(tag_hash))
-        .Write(tag_hash, sizeof(tag_hash))
-        .Write(r.data(), r.size())
-        .Write(pubkey.data(), pubkey.size())
-        .Write(message.data(), message.size())
-        .Finalize(hash);
-    // A 512-bit number is below the order of the curve.
-    Element e{};
-    std::copy(hash, hash + sizeof(hash), e.begin() + (ELEMENT_SIZE - sizeof(hash)));
-    return e;
+    if (pubkey.size() != PUBKEY_SIZE) return std::nullopt;
+    if (pubkey[0] != 0x02 && pubkey[0] != 0x03) return std::nullopt;
+    return LiftX(pubkey.subspan(1), pubkey[0] == 0x03);
+}
+
+/**
+ * Arithmetic modulo the order n of the curve, in Montgomery form with R = 2^544.
+ *
+ * A Scalar is 17 32-bit limbs, least significant first. Montgomery
+ * multiplication is the CIOS method of Koc, Acar and Kaliski, on 32-bit limbs so
+ * that it needs no 128-bit integers. Only verification uses it: performance is
+ * secondary to simplicity.
+ */
+constexpr unsigned SCALAR_LIMBS{17};
+using Scalar = std::array<uint32_t, SCALAR_LIMBS>;
+
+Scalar ScalarFromBytes(Bytes be)
+{
+    assert(be.size() == ELEMENT_SIZE);
+    Scalar r{};
+    for (size_t i = 0; i < ELEMENT_SIZE; ++i) {
+        const size_t bit{8 * (ELEMENT_SIZE - 1 - i)};
+        r[bit / 32] |= uint32_t{be[i]} << (bit % 32);
+    }
+    return r;
+}
+
+Element ScalarToBytes(const Scalar& a)
+{
+    Element out{};
+    for (size_t i = 0; i < ELEMENT_SIZE; ++i) {
+        const size_t bit{8 * (ELEMENT_SIZE - 1 - i)};
+        out[i] = static_cast<unsigned char>(a[bit / 32] >> (bit % 32));
+    }
+    return out;
+}
+
+/** Whether a >= b. */
+bool GreaterOrEqual(const Scalar& a, const Scalar& b)
+{
+    for (unsigned i = SCALAR_LIMBS; i-- > 0;) {
+        if (a[i] != b[i]) return a[i] > b[i];
+    }
+    return true;
+}
+
+/** a - b, for a >= b. */
+Scalar Subtract(const Scalar& a, const Scalar& b)
+{
+    Scalar r;
+    uint64_t borrow{0};
+    for (unsigned i = 0; i < SCALAR_LIMBS; ++i) {
+        const uint64_t d{uint64_t{a[i]} - b[i] - borrow};
+        r[i] = static_cast<uint32_t>(d);
+        borrow = (d >> 32) & 1;
+    }
+    return r;
+}
+
+const Scalar& OrderN()
+{
+    static const Scalar n{ScalarFromBytes(CURVE_N)};
+    return n;
+}
+
+/** -n^-1 modulo 2^32. */
+uint32_t MontgomeryFactor()
+{
+    static const uint32_t factor{[] {
+        const uint32_t n0{OrderN()[0]};
+        // Newton's iteration doubles the number of correct low bits: 1, 2, ..., 32.
+        uint32_t inv{1};
+        for (int i = 0; i < 5; ++i) inv *= 2 - n0 * inv;
+        return static_cast<uint32_t>(0 - inv);
+    }()};
+    return factor;
+}
+
+/** a * b / 2^544 modulo n, for a, b < n. The result is below n. */
+Scalar MontMul(const Scalar& a, const Scalar& b)
+{
+    const Scalar& n{OrderN()};
+    const uint32_t factor{MontgomeryFactor()};
+    uint32_t t[SCALAR_LIMBS + 2]{};
+    for (unsigned i = 0; i < SCALAR_LIMBS; ++i) {
+        uint64_t carry{0};
+        for (unsigned j = 0; j < SCALAR_LIMBS; ++j) {
+            const uint64_t cs{uint64_t{t[j]} + uint64_t{a[j]} * b[i] + carry};
+            t[j] = static_cast<uint32_t>(cs);
+            carry = cs >> 32;
+        }
+        uint64_t cs{uint64_t{t[SCALAR_LIMBS]} + carry};
+        t[SCALAR_LIMBS] = static_cast<uint32_t>(cs);
+        t[SCALAR_LIMBS + 1] = static_cast<uint32_t>(cs >> 32);
+
+        const uint32_t m{t[0] * factor};
+        cs = uint64_t{t[0]} + uint64_t{m} * n[0];
+        carry = cs >> 32;
+        for (unsigned j = 1; j < SCALAR_LIMBS; ++j) {
+            cs = uint64_t{t[j]} + uint64_t{m} * n[j] + carry;
+            t[j - 1] = static_cast<uint32_t>(cs);
+            carry = cs >> 32;
+        }
+        cs = uint64_t{t[SCALAR_LIMBS]} + carry;
+        t[SCALAR_LIMBS - 1] = static_cast<uint32_t>(cs);
+        t[SCALAR_LIMBS] = t[SCALAR_LIMBS + 1] + static_cast<uint32_t>(cs >> 32);
+    }
+    // t < 2n, and n < 2^522, so t fits in SCALAR_LIMBS limbs.
+    Scalar r;
+    std::copy(t, t + SCALAR_LIMBS, r.begin());
+    if (GreaterOrEqual(r, n)) r = Subtract(r, n);
+    return r;
+}
+
+/** 2^1088 modulo n, to convert into Montgomery form. */
+const Scalar& MontgomeryR2()
+{
+    static const Scalar r2{[] {
+        const Scalar& n{OrderN()};
+        Scalar r{};
+        r[0] = 1;
+        // n < 2^521, so doubling a value below n stays below 2^544 and needs one subtraction at most.
+        for (unsigned i = 0; i < 2 * 32 * SCALAR_LIMBS; ++i) {
+            uint32_t carry{0};
+            for (unsigned j = 0; j < SCALAR_LIMBS; ++j) {
+                const uint32_t next{r[j] >> 31};
+                r[j] = (r[j] << 1) | carry;
+                carry = next;
+            }
+            if (GreaterOrEqual(r, n)) r = Subtract(r, n);
+        }
+        return r;
+    }()};
+    return r2;
+}
+
+/** The inverse of a modulo n, in Montgomery form (a^-1 * 2^544), for 0 < a < n. */
+Scalar MontInverse(const Scalar& a)
+{
+    // a^(n - 2), by Fermat's little theorem: n is prime.
+    const Scalar a_mont{MontMul(a, MontgomeryR2())};
+    Scalar one{};
+    one[0] = 1;
+    Scalar acc{MontMul(one, MontgomeryR2())};
+    Scalar exponent{OrderN()};
+    exponent[0] -= 2; // The low limb of n is odd and above 2: no borrow.
+    for (unsigned i = 32 * SCALAR_LIMBS; i-- > 0;) {
+        acc = MontMul(acc, acc);
+        if ((exponent[i / 32] >> (i % 32)) & 1) acc = MontMul(acc, a_mont);
+    }
+    return acc;
+}
+
+/** Whether 0 < a < n, for a 66-byte big-endian number. */
+bool IsValidScalar(Bytes be)
+{
+    return std::ranges::lexicographical_compare(be, CURVE_N) && std::ranges::any_of(be, [](unsigned char c) { return c != 0; });
 }
 
 } // namespace
 
 bool IsValidPubKey(Bytes pubkey)
 {
-    return pubkey.size() == PUBKEY_SIZE && LiftX(pubkey).has_value();
+    return ParsePubKey(pubkey).has_value();
 }
 
-bool VerifySchnorr(Bytes message, Bytes sig, Bytes pubkey)
+bool IsLowS(Bytes sig)
 {
-    if (pubkey.size() != PUBKEY_SIZE || sig.size() != SIGNATURE_SIZE) return false;
-    const auto P{LiftX(pubkey)};
-    if (!P) return false;
+    if (sig.size() != SIGNATURE_SIZE) return false;
+    const Bytes s_bytes{sig.subspan(ELEMENT_SIZE)};
+    return !std::ranges::lexicographical_compare(HALF_N, s_bytes);
+}
+
+bool VerifyECDSA(Bytes message, Bytes sig, Bytes pubkey)
+{
+    if (sig.size() != SIGNATURE_SIZE) return false;
+    const auto Q{ParsePubKey(pubkey)};
+    if (!Q) return false;
     const Bytes r_bytes{sig.first(ELEMENT_SIZE)};
     const Bytes s_bytes{sig.subspan(ELEMENT_SIZE)};
-    // Fail if r >= p or s >= n.
-    if (!FeFromBytes(r_bytes)) return false;
-    if (!std::ranges::lexicographical_compare(s_bytes, CURVE_N)) return false;
-    const Element e{TaggedChallenge(r_bytes, pubkey, message)};
+    // Fail unless 0 < r < n and 0 < s < n.
+    if (!IsValidScalar(r_bytes) || !IsValidScalar(s_bytes)) return false;
 
-    // R = s*G - e*P, with both scalars processed together.
+    // z: the SHA-512 digest, whole. A 512-bit number is below n.
+    unsigned char hash[CSHA512::OUTPUT_SIZE];
+    CSHA512().Write(message.data(), message.size()).Finalize(hash);
+    Element z_bytes{};
+    std::copy(hash, hash + sizeof(hash), z_bytes.begin() + (ELEMENT_SIZE - sizeof(hash)));
+
+    // u1 = z / s and u2 = r / s modulo n. MontMul of a number and of the Montgomery
+    // form of another is their plain product.
+    const Scalar w_mont{MontInverse(ScalarFromBytes(s_bytes))};
+    const Scalar r{ScalarFromBytes(r_bytes)};
+    const Element u1{ScalarToBytes(MontMul(ScalarFromBytes(z_bytes), w_mont))};
+    const Element u2{ScalarToBytes(MontMul(r, w_mont))};
+
+    // R = u1*G + u2*Q, with both scalars processed together.
     static const Affine G{FeFromConstant(CURVE_GX), FeFromConstant(CURVE_GY)};
-    const Affine neg_p{P->x, Negate(P->y)};
-    const auto g_minus_p{ToAffine(AddAffine(FromAffine(G), neg_p))};
+    // G + Q is the point at infinity when Q is -G.
+    const auto g_plus_q{ToAffine(AddAffine(FromAffine(G), *Q))};
     Jacobian acc;
     for (unsigned i = BITS; i-- > 0;) {
         acc = Double(acc);
-        const bool s_bit{GetBit(s_bytes, i)};
-        const bool e_bit{GetBit(e, i)};
-        if (s_bit && e_bit) {
-            // G - P is the point at infinity when P is G.
-            if (g_minus_p) acc = AddAffine(acc, *g_minus_p);
-        } else if (s_bit) {
+        const bool u1_bit{GetBit(u1, i)};
+        const bool u2_bit{GetBit(u2, i)};
+        if (u1_bit && u2_bit) {
+            if (g_plus_q) acc = AddAffine(acc, *g_plus_q);
+        } else if (u1_bit) {
             acc = AddAffine(acc, G);
-        } else if (e_bit) {
-            acc = AddAffine(acc, neg_p);
+        } else if (u2_bit) {
+            acc = AddAffine(acc, *Q);
         }
     }
 
     const auto R{ToAffine(acc)};
     if (!R) return false;
-    if (IsOdd(R->y)) return false;
-    return std::ranges::equal(FeToBytes(R->x), r_bytes);
+    // Valid if x(R) = r modulo n. x(R) < p < 2n: one subtraction at most.
+    Scalar x{ScalarFromBytes(FeToBytes(R->x))};
+    if (GreaterOrEqual(x, OrderN())) x = Subtract(x, OrderN());
+    return x == r;
 }
 
 } // namespace p521

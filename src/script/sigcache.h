@@ -42,7 +42,7 @@ private:
     //! Entries are SHA256(nonce || 'E' or 'S' || 31 zero bytes || signature hash || public key || signature):
     CSHA256 m_salted_hasher_ecdsa;
     CSHA256 m_salted_hasher_schnorr;
-    //! Likewise with 'Q' for SHRINCS, and 'P' for Schnorr over P-521.
+    //! Likewise with 'Q' for SHRINCS, and 'P' for ECDSA over P-521.
     CSHA256 m_salted_hasher_shrincs;
     CSHA256 m_salted_hasher_p521;
     //! And 'H' for SHRINCS signatures of OP_CHECKSHRINCS* in tapscript.
@@ -84,7 +84,7 @@ public:
     bool VerifyECDSASignature(const std::vector<unsigned char>& vchSig, const CPubKey& vchPubKey, const uint256& sighash) const override;
     bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const override;
     bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const override;
-    bool VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const override;
+    bool VerifyP521ECDSASignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const override;
     bool VerifyShrincsTapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const override;
 };
 

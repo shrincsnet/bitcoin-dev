@@ -28,14 +28,15 @@ class CTransaction;
  */
 
 /**
- * The x-only P-521 public key of the Tripwire, a point whose discrete logarithm
- * nobody knows: the first of the numbers SHA512("P2MR/Tripwire/P-521" || i),
+ * The compressed P-521 public key of the Tripwire, a point whose discrete
+ * logarithm nobody knows: the point with an even Y coordinate (prefix 0x02) and
+ * as X coordinate the first of the numbers SHA512("P2MR/Tripwire/P-521" || i),
  * for the byte i = 0, 1, ..., that is the X coordinate of a point on the curve.
  */
-extern const std::array<unsigned char, 66> P2MR_TRIPWIRE_NUMS_KEY;
+extern const std::array<unsigned char, 67> P2MR_TRIPWIRE_NUMS_KEY;
 
 /**
- * The scriptPubKey of the Tripwire for an x-only P-521 public key: the P2MR
+ * The scriptPubKey of the Tripwire for a compressed P-521 public key: the P2MR
  * output with two leaves, both of the ECC leaf version with the script
  * "<key> OP_CHECKSIG". There are two leaves because anyone can spend a P2MR
  * output with a single leaf.

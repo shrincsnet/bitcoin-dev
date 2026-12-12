@@ -124,7 +124,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
     std::vector<unsigned char> ecc_key{p521_pubkey};
     ecc_key.insert(ecc_key.end(), secp256k1_pubkey.begin(), secp256k1_pubkey.end());
     BOOST_CHECK_EQUAL(ecc_key.size(), P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE);
-    BOOST_CHECK_EQUAL(HexStr(ecc_key), keys["ecc_pubkey_98"].get_str());
+    BOOST_CHECK_EQUAL(HexStr(ecc_key), keys["ecc_pubkey_99"].get_str());
 
     SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     size_t valid{0};
@@ -199,7 +199,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         BOOST_CHECK_EQUAL(HexStr(sig), vec["signature"].get_str());
         // Each part is a valid signature of its message.
         BOOST_CHECK(XOnlyPubKey{secp256k1_pubkey}.VerifySchnorr(uint256{secp256k1_msg}, secp256k1_sig));
-        BOOST_CHECK(p521::VerifySchnorr(p521_msg, p521_sig, p521_pubkey));
+        BOOST_CHECK(p521::VerifyECDSA(p521_msg, p521_sig, p521_pubkey));
         if (!is_ecc) BOOST_CHECK(shrincs::Verify(shrincs_msg, shrincs_sig, {}, shrincs_pubkey));
         // In the valid vectors, the messages follow the chained rule.
         if (!error) {
@@ -254,12 +254,13 @@ BOOST_AUTO_TEST_CASE(address)
 
 BOOST_AUTO_TEST_CASE(tripwire)
 {
-    // The key is the first of SHA512("P2MR/Tripwire/P-521" || i) that is on the curve.
+    // The key has an even Y and as X the first of SHA512("P2MR/Tripwire/P-521" || i) that is on the curve.
     std::optional<std::vector<unsigned char>> nums;
     for (unsigned char i = 0; !nums; ++i) {
         const std::string tag{"P2MR/Tripwire/P-521"};
         std::vector<unsigned char> candidate(p521::PUBKEY_SIZE, 0);
-        CSHA512().Write(reinterpret_cast<const unsigned char*>(tag.data()), tag.size()).Write(&i, 1).Finalize(candidate.data() + 2);
+        candidate[0] = 0x02;
+        CSHA512().Write(reinterpret_cast<const unsigned char*>(tag.data()), tag.size()).Write(&i, 1).Finalize(candidate.data() + 3);
         if (p521::IsValidPubKey(candidate)) nums = candidate;
     }
     BOOST_CHECK(std::ranges::equal(*nums, P2MR_TRIPWIRE_NUMS_KEY));

@@ -2,14 +2,15 @@
 # Copyright (c) 2026-present The Bitcoin Core developers
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
-"""Test-only implementation of Schnorr signatures over NIST P-521 (secp521r1)
+"""Test-only implementation of ECDSA over NIST P-521 (secp521r1) with SHA-512
 
-The scheme is BIP 340 carried over to P-521, see doc/p2mr-pqc.md.
+Public keys are 67-byte compressed points and signatures the 132-byte r || s, see
+doc/p2mr-pqc.md. Signing uses the deterministic nonces of RFC 6979.
 
-WARNING: This code is slow, uses bad randomness, does not properly protect
-keys, and is trivially vulnerable to side channel attacks. Do not use for
-anything but tests."""
+WARNING: This code is slow, does not properly protect keys, and is trivially
+vulnerable to side channel attacks. Do not use for anything but tests."""
 import hashlib
+import hmac
 import unittest
 
 # Curve parameters, from SEC 2 section 2.6.1.
@@ -21,18 +22,13 @@ ORDER = 0x01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51
 
 # Size in bytes of a field element, coordinate or scalar.
 ELEMENT_SIZE = 66
-PUBKEY_SIZE = ELEMENT_SIZE
+# A compressed public key: 0x02 or 0x03, then the X coordinate.
+PUBKEY_SIZE = 1 + ELEMENT_SIZE
 SIGNATURE_SIZE = 2 * ELEMENT_SIZE
 
 # The point at infinity.
 INFINITY = None
 G = (GX, GY)
-
-
-def tagged_hash(tag, data):
-    """SHA512(SHA512(tag) || SHA512(tag) || data)"""
-    tag_hash = hashlib.sha512(tag.encode()).digest()
-    return hashlib.sha512(tag_hash + tag_hash + data).digest()
 
 
 def point_add(a, b):
@@ -61,78 +57,133 @@ def point_mul(k, a):
     return r
 
 
-def lift_x(x):
-    """The point with X coordinate x and even Y coordinate, or None."""
+def lift_x(x, odd=False):
+    """The point with X coordinate x and a Y coordinate of the given parity, or None."""
     if x >= P:
         return None
     c = (x**3 - 3 * x + B) % P
     y = pow(c, (P + 1) // 4, P)
     if y * y % P != c:
         return None
-    return (x, y if y % 2 == 0 else P - y)
+    if y % 2 != odd:
+        if y == 0:
+            return None
+        y = P - y
+    return (x, y)
 
 
-def compute_xonly_pubkey(seckey):
-    """The x-only public key of a secret key (66 bytes each), and whether the
-    point with that secret key has an odd Y coordinate."""
+def encode_point(point):
+    """The compressed encoding of a point (67 bytes)."""
+    return bytes([2 + point[1] % 2]) + point[0].to_bytes(ELEMENT_SIZE, 'big')
+
+
+def decode_pubkey(pubkey):
+    """The point of a compressed public key, or None."""
+    if len(pubkey) != PUBKEY_SIZE or pubkey[0] not in (2, 3):
+        return None
+    return lift_x(int.from_bytes(pubkey[1:], 'big'), pubkey[0] == 3)
+
+
+def compute_pubkey(seckey):
+    """The compressed public key (67 bytes) of a secret key (66 bytes)."""
     assert len(seckey) == ELEMENT_SIZE
     d = int.from_bytes(seckey, 'big')
     assert 0 < d < ORDER
-    point = point_mul(d, G)
-    return (point[0].to_bytes(ELEMENT_SIZE, 'big'), point[1] % 2 == 1)
+    return encode_point(point_mul(d, G))
 
 
 def generate_key(seed):
-    """Derive a (secret key, x-only public key) pair from a seed, deterministically."""
+    """Derive a (secret key, compressed public key) pair from a seed, deterministically."""
     wide = hashlib.sha512(b'\x00' + seed).digest() + hashlib.sha512(b'\x01' + seed).digest()
     d = int.from_bytes(wide, 'big') % (ORDER - 1) + 1
     seckey = d.to_bytes(ELEMENT_SIZE, 'big')
-    return (seckey, compute_xonly_pubkey(seckey)[0])
+    return (seckey, compute_pubkey(seckey))
 
 
-def verify_schnorr(pubkey, sig, msg):
-    """Verify a signature (132 bytes) under an x-only public key (66 bytes)."""
-    if len(pubkey) != PUBKEY_SIZE or len(sig) != SIGNATURE_SIZE:
+def digest(msg):
+    """z: the SHA-512 digest of msg as a number. It has fewer bits than ORDER, so it is used whole."""
+    return int.from_bytes(hashlib.sha512(msg).digest(), 'big')
+
+
+def is_low_s(sig):
+    """Whether a 132-byte signature has s <= ORDER // 2."""
+    return len(sig) == SIGNATURE_SIZE and int.from_bytes(sig[ELEMENT_SIZE:], 'big') <= ORDER // 2
+
+
+def verify_ecdsa(pubkey, sig, msg):
+    """Verify an ECDSA-P521-SHA512 signature (132 bytes, r || s) under a compressed
+    public key (67 bytes). A high s is valid."""
+    if len(sig) != SIGNATURE_SIZE:
         return False
-    point = lift_x(int.from_bytes(pubkey, 'big'))
+    point = decode_pubkey(pubkey)
     if point is None:
         return False
     r = int.from_bytes(sig[:ELEMENT_SIZE], 'big')
     s = int.from_bytes(sig[ELEMENT_SIZE:], 'big')
-    if r >= P or s >= ORDER:
+    if not (0 < r < ORDER and 0 < s < ORDER):
         return False
-    # The order is larger than 2^512: the challenge needs no reduction.
-    e = int.from_bytes(tagged_hash("P521Schnorr/challenge", sig[:ELEMENT_SIZE] + pubkey + msg), 'big')
-    R = point_add(point_mul(s, G), point_mul(ORDER - e, point))
-    if R is INFINITY or R[1] % 2 != 0 or R[0] != r:
-        return False
-    return True
+    w = pow(s, -1, ORDER)
+    R = point_add(point_mul(digest(msg) * w % ORDER, G), point_mul(r * w % ORDER, point))
+    return R is not INFINITY and R[0] % ORDER == r
 
 
-def sign_schnorr(seckey, msg, aux=bytes(32), flip_p=False, flip_r=False):
-    """Sign msg with a secret key (66 bytes).
+def rfc6979_nonce(d, msg, extra=b''):
+    """The deterministic nonce of RFC 6979 section 3.2, with HMAC-SHA512, for the
+    secret d and the message msg. extra is the optional additional data of section
+    3.6, to derive other nonces."""
+    qlen = ORDER.bit_length()
+    rlen = (qlen + 7) // 8
 
-    flip_p and flip_r produce invalid signatures, by negating the public key or
-    the nonce point."""
+    def bits2int(b):
+        v = int.from_bytes(b, 'big')
+        return v >> (len(b) * 8 - qlen) if len(b) * 8 > qlen else v
+
+    h1 = (bits2int(hashlib.sha512(msg).digest()) % ORDER).to_bytes(rlen, 'big')
+    x = d.to_bytes(rlen, 'big')
+    V = b'\x01' * 64
+    K = b'\x00' * 64
+    K = hmac.new(K, V + b'\x00' + x + h1 + extra, 'sha512').digest()
+    V = hmac.new(K, V, 'sha512').digest()
+    K = hmac.new(K, V + b'\x01' + x + h1 + extra, 'sha512').digest()
+    V = hmac.new(K, V, 'sha512').digest()
+    while True:
+        T = b''
+        while len(T) < rlen:
+            V = hmac.new(K, V, 'sha512').digest()
+            T += V
+        k = bits2int(T[:rlen])
+        if 0 < k < ORDER:
+            return k
+        K = hmac.new(K, V + b'\x00', 'sha512').digest()
+        V = hmac.new(K, V, 'sha512').digest()
+
+
+def sign_ecdsa(seckey, msg, extra=b'', low_s=True):
+    """Sign msg with a secret key (66 bytes): the 132-byte r || s.
+
+    The nonce is the one of RFC 6979 with SHA-512. extra derives another nonce, and
+    so another valid signature. With low_s, s is at most ORDER // 2, as policy
+    requires; without it, s is whatever the nonce gives."""
     assert len(seckey) == ELEMENT_SIZE
     d = int.from_bytes(seckey, 'big')
     assert 0 < d < ORDER
-    point = point_mul(d, G)
-    if (point[1] % 2 == 1) != flip_p:
-        d = ORDER - d
-    pubkey = point[0].to_bytes(ELEMENT_SIZE, 'big')
-    # The nonce comes from 1024 bits of hash output, so its bias is negligible
-    # after the reduction modulo the 521-bit order.
-    t = tagged_hash("P521Schnorr/aux", d.to_bytes(ELEMENT_SIZE, 'big') + aux)
-    wide = b''.join(tagged_hash("P521Schnorr/nonce", bytes([i]) + t + pubkey + msg) for i in range(2))
-    k = int.from_bytes(wide, 'big') % ORDER
-    assert k != 0
-    R = point_mul(k, G)
-    if (R[1] % 2 == 1) != flip_r:
-        k = ORDER - k
-    r = R[0].to_bytes(ELEMENT_SIZE, 'big')
-    e = int.from_bytes(tagged_hash("P521Schnorr/challenge", r + pubkey + msg), 'big')
-    return r + ((k + e * d) % ORDER).to_bytes(ELEMENT_SIZE, 'big')
+    z = digest(msg)
+    while True:
+        k = rfc6979_nonce(d, msg, extra)
+        r = point_mul(k, G)[0] % ORDER
+        s = pow(k, -1, ORDER) * (z + r * d) % ORDER
+        if r != 0 and s != 0:
+            break
+        extra += b'\x00'
+    if low_s and s > ORDER // 2:
+        s = ORDER - s
+    return r.to_bytes(ELEMENT_SIZE, 'big') + s.to_bytes(ELEMENT_SIZE, 'big')
+
+
+def high_s(sig):
+    """The other valid signature of a signature: (r, ORDER - s)."""
+    s = int.from_bytes(sig[ELEMENT_SIZE:], 'big')
+    return sig[:ELEMENT_SIZE] + (ORDER - s).to_bytes(ELEMENT_SIZE, 'big')
 
 
 class TestFrameworkP521(unittest.TestCase):
@@ -141,16 +192,27 @@ class TestFrameworkP521(unittest.TestCase):
         self.assertIs(point_mul(ORDER, G), INFINITY)
         self.assertEqual(point_mul(ORDER - 1, G), (GX, P - GY))
 
+    def test_rfc6979(self):
+        # RFC 6979 appendix A.2.7: P-521, SHA-512, message "sample".
+        d = 0x0FAD06DAA62BA3B25D2FB40133DA757205DE67F5BB0018FEE8C86E1B68C7E75CAA896EB32F1F47C70855836A6D16FCC1466F6D8FBEC67DB89EC0C08B0E996B83538
+        k = 0x01DAE2EA071F8110DC26882D4D5EAE0621A3256FC8847FB9022E2B7D28E6F10198B1574FDD03A9053C08A1854A168AA5A57470EC97DD5CE090124EF52A2F7ECBFFD3
+        self.assertEqual(rfc6979_nonce(d, b'sample'), k)
+        sig = sign_ecdsa(d.to_bytes(ELEMENT_SIZE, 'big'), b'sample', low_s=False)
+        self.assertEqual(int.from_bytes(sig[:ELEMENT_SIZE], 'big'), 0x0C328FAFCBD79DD77850370C46325D987CB525569FB63C5D3BC53950E6D4C5F174E25A1EE9017B5D450606ADD152B534931D7D4E8455CC91F9B15BF05EC36E377FA)
+        self.assertEqual(int.from_bytes(sig[ELEMENT_SIZE:], 'big'), 0x0617CCE7CF5064806C467F678D3B4080D6F1CC50AF26CA209417308281B68AF282623EAA63E5B5C0723D8B8C37FF0777B1A20F8CCB1DCCC43997F1EE0E44DA4A67A)
+
     def test_sign_verify(self):
         for i in range(4):
             seckey, pubkey = generate_key(bytes([i]))
             msg = hashlib.sha256(bytes([i])).digest()
-            sig = sign_schnorr(seckey, msg)
-            self.assertTrue(verify_schnorr(pubkey, sig, msg))
-            self.assertFalse(verify_schnorr(pubkey, sig, msg + b'\x00'))
-            self.assertFalse(verify_schnorr(pubkey, sign_schnorr(seckey, msg, flip_p=True), msg))
-            self.assertFalse(verify_schnorr(pubkey, sign_schnorr(seckey, msg, flip_r=True), msg))
+            sig = sign_ecdsa(seckey, msg)
+            self.assertTrue(is_low_s(sig))
+            self.assertTrue(verify_ecdsa(pubkey, sig, msg))
+            self.assertTrue(verify_ecdsa(pubkey, high_s(sig), msg))
+            self.assertFalse(is_low_s(high_s(sig)))
+            self.assertFalse(verify_ecdsa(pubkey, sig, msg + b'\x00'))
+            self.assertFalse(verify_ecdsa(bytes([pubkey[0] ^ 1]) + pubkey[1:], sig, msg))
             for pos in (0, 65, 66, 131):
                 bad = bytearray(sig)
                 bad[pos] ^= 1
-                self.assertFalse(verify_schnorr(pubkey, bytes(bad), msg))
+                self.assertFalse(verify_ecdsa(pubkey, bytes(bad), msg))
