@@ -34,7 +34,8 @@ enum BuriedDeployment : int16_t {
     DEPLOYMENT_SEGWIT,
     // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them.
     DEPLOYMENT_P2MR,
-    // HashCover: OP_CHECKSHRINCS* and large witness elements in BIP 342 tapscript (bip-checkshrincs).
+    // HashCover: OP_CHECKSHRINCS* and large witness elements in BIP 342 tapscript (bip-checkshrincs),
+    // and P2MR leaves of version 0xc0 run as tapscript (BIP 360 0.13.0).
     DEPLOYMENT_HASHCOVER,
 };
 constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_HASHCOVER; }
@@ -122,7 +123,8 @@ struct Params {
     std::vector<uint8_t> p2mr_tripwire_script;
     /** Block height at which HashCover becomes active: OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and
      * OP_CHECKSHRINCSADD in BIP 342 tapscript (leaf version 0xc0 of Taproot, witness v1), with the
-     * large witness elements of scripts that contain them (bip-checkshrincs). Not deployed on any
+     * large witness elements of scripts that contain them (bip-checkshrincs); and P2MR leaves of
+     * version 0xc0 run as tapscript, at every depth (BIP 360 0.13.0). Not deployed on any
      * network by default: set the height with -testactivationheight=hashcover@<height>. */
     int HashCoverHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.

@@ -2313,9 +2313,10 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
         flags |= SCRIPT_VERIFY_P2MR;
     }
 
-    // Enforce HashCover: OP_CHECKSHRINCS* and large elements in tapscript (bip-checkshrincs)
+    // Enforce HashCover: OP_CHECKSHRINCS* and large elements in tapscript (bip-checkshrincs),
+    // and P2MR leaves of version 0xc0 as tapscript (BIP 360 0.13.0)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
-        flags |= SCRIPT_VERIFY_CHECKSHRINCS;
+        flags |= SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT;
     }
 
     return flags;

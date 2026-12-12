@@ -1283,7 +1283,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                 case OP_CHECKSHRINCSVERIFY:
                 {
                     // Reached only in BIP 342 tapscript with SCRIPT_VERIFY_CHECKSHRINCS: there they
-                    // are OP_SUCCESSx otherwise, as in the leaf versions of P2MR, and elsewhere they
+                    // are OP_SUCCESSx otherwise, as in the leaf versions 0xc2 and 0xc4 of P2MR, and elsewhere they
                     // are invalid opcodes.
                     if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_CHECKSHRINCS)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
 
@@ -2413,9 +2413,18 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
         execdata.m_tapleaf_hash_init = true;
+        if ((flags & SCRIPT_VERIFY_P2MR_TAPSCRIPT) && (control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
+            // HashCover: tapscript (leaf version 0xc0), at every depth of the tree (BIP 360 0.13.0),
+            // as in the HashCover reference implementation. OP_CHECKSHRINCS* work here as in Taproot.
+            exec_script = CScript(script.begin(), script.end());
+            execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
+            execdata.m_validation_weight_left_init = true;
+            return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
+        }
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
             // A script tree of depth zero, which has a single leaf, is not executed:
-            // it is reserved for soft-fork upgrades and anyone can spend it.
+            // it is reserved for soft-fork upgrades and anyone can spend it. (With HashCover,
+            // one of leaf version 0xc0 runs, above.)
             if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
                 return set_error(serror, SCRIPT_ERR_DISCOURAGE_P2MR_DEPTH_ZERO);
             }
@@ -2646,6 +2655,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(P2MR),
         FLAG_NAME(P2MR_ECC_DISABLED),
         FLAG_NAME(CHECKSHRINCS),
+        FLAG_NAME(P2MR_TAPSCRIPT),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

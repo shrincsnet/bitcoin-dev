@@ -106,6 +106,7 @@ BASE_SCRIPTS = [
     'feature_taproot.py',
     'feature_p2mr.py',
     'feature_hashcover.py',
+    'feature_hashcover_p2mr.py',
     'feature_block.py',
     'mempool_ephemeral_dust.py',
     'wallet_conflicts.py',

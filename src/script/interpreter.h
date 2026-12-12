@@ -158,6 +158,10 @@ enum class script_verify_flag_name : uint8_t {
     // the large element rules of the tapscripts that contain them (bip-checkshrincs)
     SCRIPT_VERIFY_CHECKSHRINCS,
 
+    // HashCover P2MR: leaves of version 0xc0 of P2MR (witness v2) run as BIP 342 tapscript, at
+    // every depth of the tree (BIP 360 0.13.0). The leaf versions 0xc2 and 0xc4 keep their rules.
+    SCRIPT_VERIFY_P2MR_TAPSCRIPT,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER

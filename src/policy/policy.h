@@ -143,11 +143,12 @@ static constexpr unsigned int MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE{197};
 inline constexpr script_verify_flags P2MR_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED};
 
 /**
- * Script verification flags of HashCover (OP_CHECKSHRINCS* in tapscript, bip-checkshrincs). The
- * mempool adds them once the deployment is active for the next block: before that, the opcodes
- * are OP_SUCCESSx there, and spends that use them are non-standard, as before the soft fork.
+ * Script verification flags of HashCover: OP_CHECKSHRINCS* in tapscript (bip-checkshrincs), and
+ * P2MR leaves of version 0xc0 run as tapscript. The mempool adds them once the deployment is
+ * active for the next block: before that, the opcodes are OP_SUCCESSx and P2MR leaves of version
+ * 0xc0 are of an unknown version, and spends that use them are non-standard, as before the soft fork.
  */
-inline constexpr script_verify_flags HASHCOVER_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_CHECKSHRINCS};
+inline constexpr script_verify_flags HASHCOVER_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
 
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};
 

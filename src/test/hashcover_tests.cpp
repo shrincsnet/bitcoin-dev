@@ -28,13 +28,24 @@ namespace {
 
 /** Flags whose presence changes these spends. The others are always as the entry lists them. */
 constexpr script_verify_flags VARIED{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT |
-                                     SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
+                                     SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
+
+/** The reference implementation's P2MR flag: here P2MR, and its leaves of version 0xc0 as tapscript. */
+constexpr script_verify_flags REFERENCE_P2MR{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
+
+/** Parse flags of the reference implementation: its P2MR includes the leaves of version 0xc0. */
+script_verify_flags ParseReferenceFlags(const std::string& names)
+{
+    script_verify_flags flags{ParseScriptFlags(names)};
+    if (flags & SCRIPT_VERIFY_P2MR) flags |= SCRIPT_VERIFY_P2MR_TAPSCRIPT;
+    return flags;
+}
 
 /** Every combination of the VARIED flags that a chain can have. */
 std::vector<script_verify_flags> VariedCombinations()
 {
     const script_verify_flags bits[]{SCRIPT_VERIFY_P2SH, SCRIPT_VERIFY_WITNESS, SCRIPT_VERIFY_TAPROOT,
-                                     SCRIPT_VERIFY_P2MR, SCRIPT_VERIFY_CHECKSHRINCS};
+                                     SCRIPT_VERIFY_P2MR, SCRIPT_VERIFY_CHECKSHRINCS, SCRIPT_VERIFY_P2MR_TAPSCRIPT};
     std::vector<script_verify_flags> ret;
     for (unsigned i = 0; i < (1u << std::size(bits)); ++i) {
         script_verify_flags f{SCRIPT_VERIFY_NONE};
@@ -44,6 +55,7 @@ std::vector<script_verify_flags> VariedCombinations()
         if ((f & SCRIPT_VERIFY_WITNESS) && !(f & SCRIPT_VERIFY_P2SH)) continue;
         if ((f & SCRIPT_VERIFY_TAPROOT) && !(f & SCRIPT_VERIFY_WITNESS)) continue;
         if ((f & SCRIPT_VERIFY_P2MR) && !(f & SCRIPT_VERIFY_WITNESS)) continue;
+        if ((f & SCRIPT_VERIFY_P2MR_TAPSCRIPT) && !(f & SCRIPT_VERIFY_P2MR)) continue;
         ret.push_back(f);
     }
     return ret;
@@ -68,19 +80,26 @@ bool Verify(const UniValue& spend, CMutableTransaction mtx, const std::vector<CT
 
 BOOST_FIXTURE_TEST_SUITE(hashcover_tests, BasicTestingSetup)
 
+/** The entries of the reference vectors whose result differs here, by design: they spend a P2MR
+ *  leaf of version 0xc2, which the reference leaves undefined (it succeeds unexecuted) and which
+ *  is the PQC leaf version of this branch's P2MR (doc/p2mr-pqc.md). */
+bool IsLeafVersion0xc2Entry(const std::string& comment)
+{
+    return comment.starts_with("p2mr/future: leaf version 0xc2");
+}
+
 /**
  * The shared vectors of the HashCover reference implementation, unchanged: src/test/data/
  * pq_script_assets.json of bitcoin-hashcover/bitcoin at 81b42da2ec52a6f0a7514cc5867e3a6d68ec232b
  * (branch p2mr-checkshrincs; sha256 c7c06f3b206dbc9cdab6c88ba3c9620e5bbba920b13ec8301441d441b4467642).
  *
- * Every entry that requires only CHECKSHRINCS (bip-checkshrincs) runs, as in the reference
- * implementation: a valid spend stays valid under every subset of its flags (each rule is a soft
- * fork); an invalid one fails under every superset, with the listed error under its own flags and
- * with only the deployments it requires. These are spends of P2TR (witness v1) script paths.
+ * Every entry runs as in the reference implementation: a valid spend stays valid under every
+ * subset of its flags (each rule is a soft fork); an invalid one fails under every superset, with
+ * the listed error under its own flags and with only the deployments it requires. The reference's
+ * P2MR flag is P2MR with SCRIPT_VERIFY_P2MR_TAPSCRIPT here (its leaves of version 0xc0 as tapscript).
  *
- * The entries that require P2MR are for BIP 360 as the reference implements it, where P2MR leaves
- * run BIP 342 tapscript (leaf version 0xc0). The P2MR of this branch defines leaf versions 0xc2 and
- * 0xc4 instead (doc/p2mr-pqc.md), and HashCover does not change it, so they are counted and skipped.
+ * The three entries that spend a P2MR leaf of version 0xc2 succeed in the reference, where 0xc2 is
+ * undefined, and fail here, where it is the PQC leaf version: they are checked as such.
  */
 BOOST_AUTO_TEST_CASE(hashcover_script_assets)
 {
@@ -88,19 +107,19 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
     const auto combinations{VariedCombinations()};
     const UniValue tests{read_json(json_tests::hashcover_script_assets)};
     BOOST_REQUIRE_EQUAL(tests.size(), 86U);
-    unsigned run{0}, skipped{0}, valid{0};
+    unsigned checkshrincs{0}, p2mr{0}, leaf_0xc2{0}, valid{0};
     for (const UniValue& test : tests.getValues()) {
         const std::string comment{test["comment"].get_str()};
         script_verify_flags required{SCRIPT_VERIFY_NONE};
-        for (const UniValue& name : test["requires"].getValues()) required |= ParseScriptFlags(name.get_str());
-        if (required & SCRIPT_VERIFY_P2MR) {
-            BOOST_CHECK_MESSAGE(comment.starts_with("p2mr/"), comment);
-            ++skipped;
-            continue;
+        for (const UniValue& name : test["requires"].getValues()) required |= ParseReferenceFlags(name.get_str());
+        if (comment.starts_with("p2mr/")) {
+            BOOST_CHECK_MESSAGE(required & SCRIPT_VERIFY_P2MR, comment);
+            ++p2mr;
+        } else {
+            BOOST_CHECK_MESSAGE(comment.starts_with("checkshrincs/"), comment);
+            BOOST_CHECK(required == SCRIPT_VERIFY_CHECKSHRINCS);
+            ++checkshrincs;
         }
-        BOOST_CHECK_MESSAGE(comment.starts_with("checkshrincs/"), comment);
-        BOOST_CHECK(required == SCRIPT_VERIFY_CHECKSHRINCS);
-        ++run;
 
         CMutableTransaction mtx;
         SpanReader{ParseHex(test["tx"].get_str())} >> TX_NO_WITNESS(mtx);
@@ -112,20 +131,29 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
         }
         BOOST_REQUIRE_EQUAL(prevouts.size(), mtx.vin.size());
         const size_t idx{static_cast<size_t>(test["index"].getInt<int64_t>())};
-        // Every one of them spends a P2TR output.
-        BOOST_CHECK_MESSAGE(prevouts[idx].scriptPubKey.size() == 34 && prevouts[idx].scriptPubKey[0] == OP_1, comment);
-        const script_verify_flags test_flags{ParseScriptFlags(test["flags"].get_str())};
+        const script_verify_flags test_flags{ParseReferenceFlags(test["flags"].get_str())};
         const bool success{test.exists("success")};
-        if (success) ++valid;
         const UniValue& spend{success ? test["success"] : test["failure"]};
-
         ScriptError err;
+
+        if (IsLeafVersion0xc2Entry(comment)) {
+            // Valid in the reference; here the leaf runs under the PQC leaf version's rules and
+            // fails, with or without HashCover. Without P2MR, witness v2 is anyone-can-spend.
+            BOOST_CHECK_MESSAGE(success, comment);
+            ++leaf_0xc2;
+            BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags, cache, err), comment);
+            BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags & ~SCRIPT_VERIFY_P2MR_TAPSCRIPT, cache, err), comment);
+            BOOST_CHECK_MESSAGE(Verify(spend, mtx, prevouts, idx, test_flags & ~REFERENCE_P2MR, cache, err), comment);
+            continue;
+        }
+        if (success) ++valid;
+
         const bool own{Verify(spend, mtx, prevouts, idx, test_flags, cache, err)};
         BOOST_CHECK_MESSAGE(own == success, comment + ": " + ScriptErrorString(err));
         if (!success) {
             BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
                                 comment + ": " + ScriptErrorString(err));
-            const script_verify_flags deployments{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
+            const script_verify_flags deployments{REFERENCE_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
             BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags & ~(deployments & ~required), cache, err), comment + " (only required deployments)");
             BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
                                 comment + " (only required deployments): " + ScriptErrorString(err));
@@ -139,14 +167,21 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
                 BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, flags, cache, err), comment + " (superset of flags)");
             }
         }
-        // Without HashCover the opcodes are OP_SUCCESSx: every spend whose script contains one is valid.
-        if (!success && (test_flags & SCRIPT_VERIFY_CHECKSHRINCS) && test["error"].get_str() != "Push value size limit exceeded") {
+        // Without HashCover the opcodes are OP_SUCCESSx: every spend of a P2TR leaf that contains one is valid.
+        if (!success && comment.starts_with("checkshrincs/") && test["error"].get_str() != "Push value size limit exceeded") {
             BOOST_CHECK_MESSAGE(Verify(spend, mtx, prevouts, idx, test_flags & ~SCRIPT_VERIFY_CHECKSHRINCS, cache, err),
                                 comment + " (OP_SUCCESSx without HashCover): " + ScriptErrorString(err));
         }
+        // Without HashCover, a P2MR leaf of version 0xc0 is of an unknown version: every spend through one is valid.
+        if (!success && comment.starts_with("p2mr/") && (test_flags & SCRIPT_VERIFY_P2MR_TAPSCRIPT) && test["error"].get_str().find("control") == std::string::npos &&
+            test["error"].get_str() != "Witness program hash mismatch") {
+            BOOST_CHECK_MESSAGE(Verify(spend, mtx, prevouts, idx, test_flags & ~(SCRIPT_VERIFY_P2MR_TAPSCRIPT | SCRIPT_VERIFY_CHECKSHRINCS), cache, err),
+                                comment + " (unknown leaf version without HashCover): " + ScriptErrorString(err));
+        }
     }
-    BOOST_CHECK_EQUAL(run, 60U);
-    BOOST_CHECK_EQUAL(skipped, 26U);
+    BOOST_CHECK_EQUAL(checkshrincs, 60U);
+    BOOST_CHECK_EQUAL(p2mr, 26U);
+    BOOST_CHECK_EQUAL(leaf_0xc2, 3U);
     BOOST_CHECK_GT(valid, 0U);
 }
 
@@ -195,6 +230,76 @@ BOOST_AUTO_TEST_CASE(opcodes_only_in_tapscript)
     BOOST_CHECK_EQUAL(GetOpName(OP_CHECKSHRINCS), "OP_CHECKSHRINCS");
     BOOST_CHECK_EQUAL(GetOpName(OP_CHECKSHRINCSVERIFY), "OP_CHECKSHRINCSVERIFY");
     BOOST_CHECK_EQUAL(GetOpName(OP_CHECKSHRINCSADD), "OP_CHECKSHRINCSADD");
+}
+
+namespace {
+/** Spend a P2MR (witness v2) output of one leaf under the Merkle path branch. */
+ScriptError SpendP2MR(const CScript& leaf_script, uint8_t leaf_version, std::vector<std::vector<unsigned char>> stack,
+                      std::span<const unsigned char> branch, script_verify_flags flags, uint8_t control_byte_xor = 0)
+{
+    uint256 k{ComputeTapleafHash(leaf_version, leaf_script)};
+    for (size_t pos = 0; pos < branch.size(); pos += 32) k = ComputeTapbranchHash(k, branch.subspan(pos, 32));
+    const CScript spk{CScript{} << OP_2 << ToByteVector(k)};
+    std::vector<unsigned char> control{static_cast<unsigned char>((leaf_version | 1) ^ control_byte_xor)};
+    control.insert(control.end(), branch.begin(), branch.end());
+    stack.emplace_back(leaf_script.begin(), leaf_script.end());
+    stack.push_back(control);
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vout.resize(1);
+    mtx.vin[0].scriptWitness.stack = stack;
+    const CTransaction tx{mtx};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, {CTxOut{1000, spk}});
+    ScriptError err;
+    VerifyScript(CScript{}, spk, &tx.vin[0].scriptWitness, flags, TransactionSignatureChecker{&tx, 0, 1000, txdata, MissingDataBehavior::FAIL}, &err);
+    return err;
+}
+} // namespace
+
+/** With HashCover, P2MR leaves of version 0xc0 run as BIP 342 tapscript at every depth (BIP 360
+ *  0.13.0). The leaf versions 0xc2 and 0xc4 keep their rules, trees of one leaf of those versions
+ *  included, and the Tripwire does not reach leaves of version 0xc0. */
+BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
+{
+    const script_verify_flags base{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR};
+    const script_verify_flags on{base | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
+    const std::vector<unsigned char> sibling(32, 0x11);
+    const std::span<const unsigned char> depth0{};
+    const CScript fails{CScript{} << OP_FALSE};
+    const CScript passes{CScript{} << OP_TRUE};
+    for (const std::span<const unsigned char> branch : {depth0, std::span<const unsigned char>{sibling}}) {
+        // Leaves of version 0xc0: tapscript with HashCover, anyone-can-spend without.
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, TAPROOT_LEAF_TAPSCRIPT, {}, branch, on), SCRIPT_ERR_EVAL_FALSE);
+        BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, branch, on), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, TAPROOT_LEAF_TAPSCRIPT, {}, branch, base), SCRIPT_ERR_OK);
+        // The Tripwire disables the ECC leaf version only.
+        BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, branch, on | SCRIPT_VERIFY_P2MR_ECC_DISABLED), SCRIPT_ERR_OK);
+        // An unknown leaf version still succeeds.
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, 0xc6, {}, branch, on), SCRIPT_ERR_OK);
+    }
+    // The PQC and ECC leaf versions run under their own rules at depth one and more, and a tree of
+    // one leaf of those versions is still anyone-can-spend, with or without HashCover.
+    for (const uint8_t version : {P2MR_LEAF_PQC, P2MR_LEAF_ECC}) {
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, sibling, on), SCRIPT_ERR_EVAL_FALSE);
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, depth0, on), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, depth0, base), SCRIPT_ERR_OK);
+    }
+    // Policy: before HashCover, leaves of version 0xc0 are of an unknown version (and a tree of one
+    // leaf is reserved); with it, they are standard tapscript.
+    const script_verify_flags discourage{SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION};
+    BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, sibling, base | discourage), SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+    BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, depth0, base | discourage), SCRIPT_ERR_DISCOURAGE_P2MR_DEPTH_ZERO);
+    BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, sibling, on | discourage), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, depth0, on | discourage), SCRIPT_ERR_OK);
+    // The lowest bit of the control byte must still be set.
+    BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, sibling, on, /*control_byte_xor=*/1), SCRIPT_ERR_P2MR_CONTROL_BIT);
+    // Tapscript's element rules in 0xc0; the PQC leaf version keeps its 6000-byte elements, which it may copy.
+    const std::vector<unsigned char> large(600, 0x07);
+    BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DROP << OP_TRUE, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_PUSH_SIZE);
+    const CScript copy{CScript{} << OP_DUP << OP_EQUAL << OP_0 << OP_IF << OP_CHECKSHRINCS << OP_ENDIF};
+    BOOST_CHECK_EQUAL(SpendP2MR(copy, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_LARGE_ELEMENT);
+    BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DUP << OP_EQUAL, P2MR_LEAF_PQC, {large}, sibling, on), SCRIPT_ERR_OK);
 }
 
 /** SHRINCSnet activates HashCover at height 1850. No other network does, unless told to. */

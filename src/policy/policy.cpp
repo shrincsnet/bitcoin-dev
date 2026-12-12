@@ -321,6 +321,8 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
         // Check policy limits for P2MR spends:
         // - No annexes
         // - MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE limit for stack item size in the ECC leaf version
+        // - MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE limit for stack item size in leaf version 0xc0,
+        //   tapscript with HashCover, as in Taproot and in the HashCover reference implementation
         if (witnessversion == 2 && witnessprogram.size() == WITNESS_V2_P2MR_SIZE && !p2sh) {
             // P2MR spend (non-P2SH-wrapped, version 2, witness program size 32; see BIP 360)
             std::span stack{tx.vin[i].scriptWitness.stack};
@@ -335,6 +337,11 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC) {
                     for (const auto& item : stack) {
                         if (item.size() > MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE) return false;
+                    }
+                }
+                if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
+                    for (const auto& item : stack) {
+                        if (item.size() > MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) return false;
                     }
                 }
             }
