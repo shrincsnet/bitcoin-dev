@@ -129,6 +129,14 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid secp256k1 Schnorr signature of a P2MR hybrid key";
         case SCRIPT_ERR_P2MR_ECC_DISABLED:
             return "The ECC leaf version of P2MR is disabled";
+        case SCRIPT_ERR_SHRINCS_SIG_SIZE:
+            return "Invalid SHRINCS signature size";
+        case SCRIPT_ERR_SHRINCS_SIG_HASHTYPE:
+            return "Invalid SHRINCS signature hash type";
+        case SCRIPT_ERR_CHECKSHRINCSVERIFY:
+            return "Script failed an OP_CHECKSHRINCSVERIFY operation";
+        case SCRIPT_ERR_LARGE_ELEMENT:
+            return "Stack element over 520 bytes produced or left as the result";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

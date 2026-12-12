@@ -45,6 +45,8 @@ private:
     //! Likewise with 'Q' for SHRINCS, and 'P' for Schnorr over P-521.
     CSHA256 m_salted_hasher_shrincs;
     CSHA256 m_salted_hasher_p521;
+    //! And 'H' for SHRINCS signatures of OP_CHECKSHRINCS* in tapscript.
+    CSHA256 m_salted_hasher_shrincs_tapscript;
     typedef CuckooCache::cache<uint256, SignatureCacheHasher> map_type;
     map_type setValid;
     std::shared_mutex cs_sigcache;
@@ -62,6 +64,8 @@ public:
     void ComputeEntryShrincs(uint256& entry, std::span<const unsigned char> msg, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
 
     void ComputeEntryP521(uint256& entry, std::span<const unsigned char> msg, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
+
+    void ComputeEntryShrincsTapscript(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
 
     bool Get(const uint256& entry, bool erase);
 
@@ -81,6 +85,7 @@ public:
     bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const override;
     bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const override;
     bool VerifyP521SchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, std::span<const unsigned char> msg) const override;
+    bool VerifyShrincsTapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const override;
 };
 
 #endif // BITCOIN_SCRIPT_SIGCACHE_H

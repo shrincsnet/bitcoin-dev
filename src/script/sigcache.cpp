@@ -37,6 +37,11 @@ SignatureCache::SignatureCache(const size_t max_size_bytes)
     m_salted_hasher_shrincs.Write(PADDING_SHRINCS, 32);
     m_salted_hasher_p521.Write(nonce.begin(), 32);
     m_salted_hasher_p521.Write(PADDING_P521, 32);
+    // 'H' for SHRINCS signatures of OP_CHECKSHRINCS* in tapscript (bip-checkshrincs), which use
+    // the context "bitcoin/tapscript": apart from the 'Q' entries, whose context is empty.
+    static constexpr unsigned char PADDING_SHRINCS_TAPSCRIPT[32] = {'H'};
+    m_salted_hasher_shrincs_tapscript.Write(nonce.begin(), 32);
+    m_salted_hasher_shrincs_tapscript.Write(PADDING_SHRINCS_TAPSCRIPT, 32);
 
     const auto [num_elems, approx_size_bytes] = setValid.setup_bytes(max_size_bytes);
     LogInfo("Using %zu MiB out of %zu MiB requested for signature cache, able to store %zu elements",
@@ -72,6 +77,13 @@ void SignatureCache::ComputeEntryP521(uint256& entry, std::span<const unsigned c
     unsigned char msg_size[8];
     WriteLE64(msg_size, msg.size());
     hasher.Write(pubkey.data(), pubkey.size()).Write(msg_size, sizeof(msg_size)).Write(msg.data(), msg.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
+}
+
+void SignatureCache::ComputeEntryShrincsTapscript(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
+{
+    // The key is 48 bytes: the signature, of variable length, is last.
+    CSHA256 hasher = m_salted_hasher_shrincs_tapscript;
+    hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
 bool SignatureCache::Get(const uint256& entry, const bool erase)
@@ -125,6 +137,16 @@ bool CachingTransactionSignatureChecker::VerifyP521SchnorrSignature(std::span<co
     m_signature_cache.ComputeEntryP521(entry, msg, sig, pubkey);
     if (m_signature_cache.Get(entry, !store)) return true;
     if (!TransactionSignatureChecker::VerifyP521SchnorrSignature(sig, pubkey, msg)) return false;
+    if (store) m_signature_cache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::VerifyShrincsTapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    uint256 entry;
+    m_signature_cache.ComputeEntryShrincsTapscript(entry, sighash, sig, pubkey);
+    if (m_signature_cache.Get(entry, !store)) return true;
+    if (!TransactionSignatureChecker::VerifyShrincsTapscriptSignature(sig, pubkey, sighash)) return false;
     if (store) m_signature_cache.Set(entry);
     return true;
 }

@@ -454,6 +454,57 @@ static bool EvalChecksigP2MR(const valtype& sig, const valtype& pubkey, ScriptEx
     assert(false);
 }
 
+/** Whether an element of a BIP 342 tapscript is larger than MAX_SCRIPT_ELEMENT_SIZE. Only a
+ *  tapscript that contains OP_CHECKSHRINCS* can hold one, from its initial stack; no opcode may
+ *  produce one (HashCover, bip-checkshrincs), so the copy opcodes fail on them. Every other
+ *  opcode's output is at most 520 bytes. A new opcode whose output can be large must fail the
+ *  same way. The PQC leaf version of P2MR, whose elements may be up to
+ *  MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE bytes, keeps its own rules: this is false there. */
+static bool IsLarge(SigVersion sigversion, const valtype& v)
+{
+    return sigversion == SigVersion::TAPSCRIPT && v.size() > MAX_SCRIPT_ELEMENT_SIZE;
+}
+
+/** Helper for OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and OP_CHECKSHRINCSADD (bip-checkshrincs).
+ *
+ * A return value of false means the script fails entirely. When true is returned, the
+ * success variable indicates whether the signature check itself succeeded.
+ */
+static bool EvalCheckShrincs(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+
+    // As in EvalChecksigTapscript, upgradable key sizes precede other rules, an empty key fails
+    // the script, and so does a non-empty invalid signature. Unlike there, only a SHRINCS key is
+    // charged validation weight: a key of an upgradable size costs none until a soft fork sets it.
+    success = !sig.empty();
+    if (pubkey.size() == 0) {
+        return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
+    } else if (pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE) {
+        if (success) {
+            // Charged by the kind of signature its indicator byte names, before verification.
+            // The byte is read, not checked.
+            assert(execdata.m_validation_weight_left_init);
+            execdata.m_validation_weight_left -= sig[0] == SHRINCS_STATELESS_INDICATOR
+                ? VALIDATION_WEIGHT_SHRINCS_STATELESS
+                : VALIDATION_WEIGHT_SHRINCS_STATEFUL;
+            if (execdata.m_validation_weight_left < 0) {
+                return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+            }
+            if (!checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror)) {
+                return false; // serror is set
+            }
+        }
+    } else {
+        // Keys of other sizes are an upgrade hook, as unknown key types in OP_CHECKSIG*.
+        if ((flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) != 0) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+        }
+    }
+
+    return true;
+}
+
 static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     assert(sigversion == SigVersion::TAPSCRIPT);
@@ -823,6 +874,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-2);
                     valtype vch2 = stacktop(-1);
+                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -836,6 +888,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     valtype vch1 = stacktop(-3);
                     valtype vch2 = stacktop(-2);
                     valtype vch3 = stacktop(-1);
+                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2) || IsLarge(sigversion, vch3)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                     stack.push_back(vch3);
@@ -849,6 +902,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-4);
                     valtype vch2 = stacktop(-3);
+                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -883,8 +937,10 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (CastToBool(vch))
+                    if (CastToBool(vch)) {
+                        if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                         stack.push_back(vch);
+                    }
                 }
                 break;
 
@@ -911,6 +967,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
+                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -930,6 +987,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-2);
+                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -946,8 +1004,12 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-n-1);
-                    if (opcode == OP_ROLL)
+                    if (opcode == OP_ROLL) {
+                        // A move, not a copy: it may move a large element.
                         stack.erase(stack.end()-n-1);
+                    } else if (IsLarge(sigversion, vch)) {
+                        return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
+                    }
                     stack.push_back(vch);
                 }
                 break;
@@ -979,6 +1041,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
+                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.insert(stack.end()-2, vch);
                 }
                 break;
@@ -1209,6 +1272,46 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
 
                     bool success = true;
                     if (!EvalChecksig(sig, pubkey, pbegincodehash, pend, execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    popstack(stack);
+                    stack.push_back((num + (success ? 1 : 0)).getvch());
+                }
+                break;
+
+                case OP_CHECKSHRINCS:
+                case OP_CHECKSHRINCSVERIFY:
+                {
+                    // Reached only in BIP 342 tapscript with SCRIPT_VERIFY_CHECKSHRINCS: there they
+                    // are OP_SUCCESSx otherwise, as in the leaf versions 0xc2 and 0xc4 of P2MR, and elsewhere they
+                    // are invalid opcodes.
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_CHECKSHRINCS)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig pubkey -- bool)
+                    if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    bool success = true;
+                    if (!EvalCheckShrincs(stacktop(-2), stacktop(-1), execdata, flags, checker, sigversion, serror, success)) return false;
+                    popstack(stack);
+                    popstack(stack);
+                    if (opcode == OP_CHECKSHRINCSVERIFY) {
+                        if (!success) return set_error(serror, SCRIPT_ERR_CHECKSHRINCSVERIFY);
+                    } else {
+                        stack.push_back(success ? vchTrue : vchFalse);
+                    }
+                }
+                break;
+
+                case OP_CHECKSHRINCSADD:
+                {
+                    if (sigversion != SigVersion::TAPSCRIPT || !(flags & SCRIPT_VERIFY_CHECKSHRINCS)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
+
+                    // (sig num pubkey -- num)
+                    if (stack.size() < 3) return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
+
+                    const CScriptNum num(stacktop(-2), fRequireMinimal);
+                    bool success = true;
+                    if (!EvalCheckShrincs(stacktop(-3), stacktop(-1), execdata, flags, checker, sigversion, serror, success)) return false;
                     popstack(stack);
                     popstack(stack);
                     popstack(stack);
@@ -1605,11 +1708,9 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         break;
     case SigVersion::TAPSCRIPT:
         ext_flag = 1;
-        // key_version must be 0 for now, representing the current version of
-        // 32-byte public keys in the tapscript signature opcode execution.
-        // An upgradable public key version (with a size not 32-byte) may
-        // request a different key_version with a new sigversion.
-        assert(key_version == 0);
+        // key_version is 0 for 32-byte public keys in OP_CHECKSIG*, and 0x03 for
+        // 48-byte SHRINCS public keys in OP_CHECKSHRINCS* (bip-checkshrincs).
+        assert(key_version == 0 || key_version == SHRINCS_TAPSCRIPT_KEY_VERSION);
         break;
     case SigVersion::P2MR_PQC:
         ext_flag = 1;
@@ -1977,6 +2078,38 @@ bool GenericTransactionSignatureChecker<T>::CheckP2MRSignature(std::span<const u
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyShrincsTapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    static constexpr unsigned char CONTEXT[]{'b', 'i', 't', 'c', 'o', 'i', 'n', '/', 't', 'a', 'p', 's', 'c', 'r', 'i', 'p', 't'};
+    return shrincs::Verify(sighash, sig, CONTEXT, pubkey);
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+    // The caller enforces the key size, and skips empty signatures.
+    assert(pubkey.size() == SHRINCS_TAPSCRIPT_PUBKEY_SIZE);
+    assert(!sig.empty());
+    // The indicator byte fixes the signature length, so one more byte is the hash type.
+    const size_t len{shrincs::SignatureSize(sig[0])};
+    if (sig.size() != len && sig.size() != len + 1) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_SIZE);
+
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == len + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, SHRINCS_TAPSCRIPT_KEY_VERSION)) {
+        return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_HASHTYPE);
+    }
+    if (!VerifyShrincsTapscriptSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+    return true;
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckLockTime(const CScriptNum& nLockTime) const
 {
     // There are two kinds of nLockTime: lock-by-blockheight
@@ -2068,6 +2201,9 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
 {
     std::vector<valtype> stack{stack_span.begin(), stack_span.end()};
 
+    // Whether the BIP 342 tapscript contains OP_CHECKSHRINCS*, anywhere: its initial stack may
+    // then hold elements larger than MAX_SCRIPT_ELEMENT_SIZE (bip-checkshrincs).
+    bool large_elements{false};
     if (IsTapscriptLike(sigversion)) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
@@ -2078,6 +2214,11 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
             }
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
+            if (sigversion == SigVersion::TAPSCRIPT && (flags & SCRIPT_VERIFY_CHECKSHRINCS) &&
+                (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD)) {
+                large_elements = true;
+                continue;
+            }
             if (IsOpSuccess(opcode)) {
                 if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) {
                     return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
@@ -2091,9 +2232,12 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
     }
 
     // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    // (MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR)
-    for (const valtype& elem : stack) {
-        if (elem.size() > MaxScriptElementSize(sigversion)) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+    // (MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR, and no limit in a
+    // tapscript that contains OP_CHECKSHRINCS*)
+    if (!large_elements) {
+        for (const valtype& elem : stack) {
+            if (elem.size() > MaxScriptElementSize(sigversion)) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        }
     }
 
     // Run the script interpreter.
@@ -2101,6 +2245,8 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
 
     // Scripts inside witness implicitly require cleanstack behaviour
     if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
+    // A large element is only ever an opcode's input, never the result (bip-checkshrincs).
+    if (IsLarge(sigversion, stack.back())) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
     if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     return true;
 }
@@ -2267,9 +2413,18 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
         execdata.m_tapleaf_hash_init = true;
+        if ((flags & SCRIPT_VERIFY_P2MR_TAPSCRIPT) && (control[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
+            // HashCover: tapscript (leaf version 0xc0), at every depth of the tree (BIP 360 0.13.0),
+            // as in the HashCover reference implementation. OP_CHECKSHRINCS* work here as in Taproot.
+            exec_script = CScript(script.begin(), script.end());
+            execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
+            execdata.m_validation_weight_left_init = true;
+            return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
+        }
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
             // A script tree of depth zero, which has a single leaf, is not executed:
-            // it is reserved for soft-fork upgrades and anyone can spend it.
+            // it is reserved for soft-fork upgrades and anyone can spend it. (With HashCover,
+            // one of leaf version 0xc0 runs, above.)
             if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
                 return set_error(serror, SCRIPT_ERR_DISCOURAGE_P2MR_DEPTH_ZERO);
             }
@@ -2499,6 +2654,8 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
         FLAG_NAME(P2MR),
         FLAG_NAME(P2MR_ECC_DISABLED),
+        FLAG_NAME(CHECKSHRINCS),
+        FLAG_NAME(P2MR_TAPSCRIPT),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

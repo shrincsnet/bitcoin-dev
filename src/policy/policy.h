@@ -56,6 +56,10 @@ inline constexpr unsigned int MAX_STANDARD_P2WSH_STACK_ITEMS{100};
 inline constexpr unsigned int MAX_STANDARD_P2WSH_STACK_ITEM_SIZE{80};
 /** The maximum size in bytes of each witness stack item in a standard BIP 342 script (Taproot, leaf version 0xc0) */
 inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE{80};
+/** The maximum size in bytes of a standard witness stack item of a tapscript spend whose script
+ *  contains OP_CHECKSHRINCS* (HashCover): the largest SHRINCS signature, a stateless one, with its
+ *  hash type byte (5777 + 1). A SHRINCSnet policy: the HashCover BIP keeps the 80-byte limit. */
+inline constexpr unsigned int MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE{5778};
 /** The maximum size in bytes of a standard witnessScript */
 inline constexpr unsigned int MAX_STANDARD_P2WSH_SCRIPT_SIZE{3600};
 /** The maximum size of a standard ScriptSig */
@@ -141,6 +145,14 @@ static constexpr unsigned int MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE{197};
  * the networks that deploy P2MR, and are added to the standard flags there.
  */
 inline constexpr script_verify_flags P2MR_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED};
+
+/**
+ * Script verification flags of HashCover: OP_CHECKSHRINCS* in tapscript (bip-checkshrincs), and
+ * P2MR leaves of version 0xc0 run as tapscript. The mempool adds them once the deployment is
+ * active for the next block: before that, the opcodes are OP_SUCCESSx and P2MR leaves of version
+ * 0xc0 are of an unknown version, and spends that use them are non-standard, as before the soft fork.
+ */
+inline constexpr script_verify_flags HASHCOVER_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
 
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};
 

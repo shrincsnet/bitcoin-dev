@@ -51,6 +51,7 @@ add_executable(test_bitcoin
   flatfile_tests.cpp
   fs_tests.cpp
   getarg_tests.cpp
+  hashcover_tests.cpp
   hash_tests.cpp
   headers_sync_chainwork_tests.cpp
   httpserver_tests.cpp
@@ -150,6 +151,7 @@ target_json_data_sources(test_bitcoin
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/blockfilters.json
+  data/hashcover_script_assets.json
   data/key_io_invalid.json
   data/key_io_valid.json
   data/p2mr_hybrid_secp256k1_vectors.json

@@ -14,7 +14,10 @@ design of [Design for a Bitcoin cryptography upgrade][design] (Delving Bitcoin,
 
 secp256k1 is only ever offered as a part of a hybrid key, as in the design post
 as edited on 8 December 2026 ("add a hybrid secp256k1 option to both leaf
-versions"). There is no key that a secp256k1 signature alone signs for.
+versions"). In the PQC and ECC leaf versions there is no key that a secp256k1
+signature alone signs for. (From the activation of [HashCover](#hashcover-op_checkshrincs-in-tapscript-and-tapscript-leaves-in-p2mr),
+P2MR leaves of version `0xc0` run BIP 342 tapscript, where secp256k1 keys sign
+alone, and which the Tripwire does not disable.)
 
 **Signet reset.** The secp256k1 hybrid key types change the consensus rules of
 P2MR from its activation height: key type `0x07` was an unknown (anyone-can-spend)
@@ -55,18 +58,22 @@ The witness is that of a Taproot script path spend:
 - The root computed from the script, the leaf version and the branch must equal
   the witness program.
 - If `m = 0` (a tree of a single leaf), the spend is valid without running the
-  script: **anyone can spend a tree of a single leaf**. BIP 360 reserves these for
-  later soft forks. Always build trees of two leaves or more.
+  script, unless the leaf is of version `0xc0` and HashCover is active:
+  **anyone can spend a tree of a single leaf of version `0xc2` or `0xc4`**. BIP
+  360 0.12 reserved these for later soft forks. Always build trees of two leaves
+  or more for those leaf versions.
 - Otherwise the script runs under the rules of its leaf version:
 
 | Leaf version | Control byte | Rules |
 |---|---|---|
+| `0xc0` | `0xc1` | BIP 342 tapscript, at every depth, once HashCover is active; until then, as any other |
 | `0xc2` | `0xc3` | PQC leaf version |
 | `0xc4` | `0xc5` | ECC leaf version |
 | any other | | valid without running the script; non-standard |
 
-Leaf version `0xc0`, BIP 342 tapscript with secp256k1 keys, is among the
-undefined ones here, unlike in BIP 360.
+Leaf version `0xc0` is BIP 342 tapscript with secp256k1 keys and
+`OP_CHECKSHRINCS*`, as in BIP 360 0.13.0 and in HashCover, from the activation
+of HashCover (see below). Before it, it is among the undefined leaf versions.
 
 Both leaf versions are BIP 342 tapscript with different public keys: the same
 opcodes, `OP_SUCCESSx`, `OP_CHECKSIGADD`, no `OP_CHECKMULTISIG`, minimal
@@ -212,12 +219,93 @@ and refuses new ones.
 ## Standardness
 
 On a network where P2MR is active, these are valid in a block but not relayed:
-unknown leaf versions, trees of a single leaf, unknown public key types,
-`OP_SUCCESSx`, an annex, and stack elements of more than 197 bytes (the largest
-signature, of a 98-byte key with a hash type) in a spend of the ECC leaf version. Paying to a P2MR address is standard everywhere.
+unknown leaf versions, trees of a single leaf (other than of version `0xc0`, once
+HashCover is active), unknown public key types, `OP_SUCCESSx`, an annex, stack
+elements of more than 197 bytes (the largest signature, of a 98-byte key with a
+hash type) in a spend of the ECC leaf version, and stack elements of more than 80
+bytes in a spend of leaf version `0xc0`, as in Taproot (5778 bytes if its script
+contains `OP_CHECKSHRINCS*`, see HashCover below). Paying to a P2MR address is standard everywhere.
 
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
+
+## HashCover: OP_CHECKSHRINCS in tapscript, and tapscript leaves in P2MR
+
+[HashCover][hashcover] makes two changes: SHRINCS signatures in BIP 342 tapscript,
+and P2MR outputs whose leaves of version `0xc0` run tapscript. Tapscript is the
+script of leaf version `0xc0`, of Taproot (witness v1, `bc1p...`/`tb1p...`
+addresses) and of P2MR (witness v2).
+This branch implements its BIP draft, [bip-checkshrincs][bip-checkshrincs],
+following its reference implementation ([bitcoin-hashcover/bitcoin
+`81b42da2ec`][hashcover-ref]):
+
+| Opcode | Value | Replaces |
+|---|---|---|
+| `OP_CHECKSHRINCS` | `0xd2` | `OP_SUCCESS210` |
+| `OP_CHECKSHRINCSVERIFY` | `0xd3` | `OP_SUCCESS211` |
+| `OP_CHECKSHRINCSADD` | `0xd4` | `OP_SUCCESS212` |
+
+- A key is a bare 48-byte SHRINCS public key. An empty key fails the script; a
+  key of any other size is an unknown key type, which any non-empty signature
+  satisfies (and which relay refuses), as in `OP_CHECKSIG*`.
+- The signature is a SHRINCS signature of the BIP 342 signature message with
+  `key_version` `0x03`, under the context `"bitcoin/tapscript"`. Its first byte,
+  the indicator, fixes its size (5777 bytes when it is 255, stateless; otherwise
+  548 to 4619 bytes, stateful): one more byte is a hash type, which must not be
+  `0x00`.
+- A non-empty signature to a 48-byte key costs 750 units of validation weight
+  when its indicator is 255 and 75 otherwise. Checks with other keys cost
+  nothing.
+- A tapscript that contains one of the opcodes anywhere, even in a branch that
+  does not run, may have initial stack elements over 520 bytes. No opcode may
+  produce or copy one (`OP_DUP`, `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`,
+  `OP_PICK`, `OP_TUCK`, `OP_IFDUP` fail on them); moves and consumption are
+  allowed, and the final stack element must not be one.
+
+**P2MR leaves of version `0xc0`.** HashCover's P2MR is BIP 360 0.13.0 as its
+reference implementation has it: leaves of version `0xc0` run BIP 342 tapscript at
+every depth of the tree, a tree of a single leaf included. With HashCover, this
+branch's P2MR does the same, so the opcodes work there as in Taproot. The two
+P2MRs differ in the other leaf versions only:
+
+| P2MR leaf | HashCover's reference | this branch, with HashCover |
+|---|---|---|
+| `0xc0` | tapscript, at every depth | tapscript, at every depth |
+| `0xc2` | valid without running | PQC leaf version (a tree of one leaf: anyone can spend) |
+| `0xc4` | valid without running | ECC leaf version (a tree of one leaf: anyone can spend) |
+| any other | valid without running | valid without running |
+
+The leaf versions `0xc2` and `0xc4` keep their rules: `0xd2` to `0xd4` are still
+`OP_SUCCESSx` there, and `0xc2` still allows copies of its 6000-byte elements.
+The Tripwire disables the ECC leaf version (`0xc4`) alone: spends through
+leaves of version `0xc0`, which can be by secp256k1 keys alone, stay valid after
+it trips. HashCover does not have a Tripwire.
+
+**Activation.** Both changes are the buried deployment `hashcover`. **SHRINCSnet
+enforces it from block 1850**: a signet node whose `signetchallenge` is that of
+SHRINCSnet sets the height itself, with no configuration. Elsewhere it is active
+at no height unless set with `-testactivationheight=hashcover@<height>`, which
+also moves it on SHRINCSnet (on every node of the network, or none). Before the
+activation height the opcodes are `OP_SUCCESSx` and P2MR leaves of version `0xc0`
+are of an undefined version, as they are on a node without this version: it is a
+soft fork.
+
+**Relay.** Bitcoin Core limits standard tapscript stack items to 80 bytes, and the
+HashCover BIP keeps that limit, so SHRINCS signatures would not relay. **SHRINCSnet
+relaxes it, as policy only:** in a spend through a leaf of version `0xc0` (of Taproot
+or of P2MR) whose script contains `OP_CHECKSHRINCS*`, stack items may be up to 5778
+bytes, the largest SHRINCS signature with its hash type. Other tapscripts keep the
+80-byte limit. Before HashCover is active the opcodes are `OP_SUCCESSx`, which
+mempools refuse anyway.
+
+`src/test/data/hashcover_script_assets.json` is the shared vector file of the
+reference implementation, unchanged. The `hashcover_tests` unit test runs all 86
+entries: the 83 that do not spend a leaf of version `0xc2` give the reference's
+results, and the 3 that do fail here, as `0xc2` is the PQC leaf version.
+`test/functional/feature_hashcover.py` checks each rule of bip-checkshrincs in
+blocks, and `test/functional/feature_hashcover_p2mr.py` makes every spend of the
+reference's `feature_p2mr.py`; both check the activation at height 1850 in blocks
+and in the mempool.
 
 ## Running a signet with it
 
@@ -237,7 +325,8 @@ All nodes of the network must use the same height, and a node without this branc
 as the miners enforce them, which is what makes this a soft fork. Mine with
 `contrib/signet/miner` as on any custom signet (see `contrib/signet/README.md`).
 
-`getdeploymentinfo` shows the deployment and the `P2MR` script flag, and
+`getdeploymentinfo` shows the deployments (`p2mr`, and `hashcover` where it has a
+height) and the `P2MR` and `CHECKSHRINCS` script flags, and
 `P2MR_ECC_DISABLED` is added to the flags of the mempool and of new blocks once
 the Tripwire is tripped.
 
@@ -284,7 +373,7 @@ The design post does not settle these. The code picks one answer for each.
 | secp256k1 | only as the weakest part of a hybrid key, BIP 340 over the 32-byte message |
 | Element size limit in the PQC leaf version | 6000 bytes |
 | Validation weight | 50 per signature check, as in BIP 342, for every scheme |
-| Trees of a single leaf | anyone can spend, as in BIP 360 0.12 |
+| Trees of a single leaf | anyone can spend, as in BIP 360 0.12; with HashCover, one of version `0xc0` runs, as in BIP 360 0.13.0 |
 | Tripwire trigger | a block spends an output with the Tripwire script |
 | When the ECC leaf version stops | from the block after the tripping one |
 | Tripwire key | hash to an X coordinate with SHA-512, see above |
@@ -319,6 +408,9 @@ not offered.
 - The fuzz targets and benchmarks do not cover the new code.
 
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
+[hashcover]: https://hashcover.org/
+[bip-checkshrincs]: https://github.com/bitcoin/bips/compare/master...bitcoin-hashcover:bips:p2mr-checkshrincs
+[hashcover-ref]: https://github.com/bitcoin-hashcover/bitcoin/tree/p2mr-checkshrincs
 [leaves]: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
 [bip360]: https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki
 [shrincs]: https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md
