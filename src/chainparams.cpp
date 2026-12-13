@@ -120,14 +120,24 @@ void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& option
         }
         options.challenge.emplace(*val);
     }
-    if (const auto value{args.GetIntArg("-signetblocktime")}) {
+    if (const auto arg{args.GetArg("-signetblocktime")}) {
         if (!args.IsArgSet("-signetchallenge")) {
             throw std::runtime_error("-signetblocktime needs a custom signet: set -signetchallenge.");
         }
         // The retarget period stays two weeks, and has to be a whole number of blocks.
         constexpr int64_t TIMESPAN{14 * 24 * 60 * 60};
-        if (*value <= 0 || *value > TIMESPAN || TIMESPAN % *value != 0) {
-            throw std::runtime_error(strprintf("-signetblocktime must be a number of seconds that divides two weeks, not '%d'.", *value));
+        // At least two blocks per retarget period: with one, the first and the
+        // last block of a period are the same block, which GetMinimumTime and
+        // the retarget code do not expect.
+        constexpr int64_t MAX_BLOCK_TIME{TIMESPAN / 2};
+        // net_processing assumes peers keep the last hour of blocks within the
+        // 288 blocks they must keep when pruning (MIN_BLOCKS_TO_KEEP), which
+        // needs blocks at least 13 seconds apart.
+        constexpr int64_t MIN_BLOCK_TIME{13};
+        // Parse strictly: "10m" or "2.5" must not silently become 10 or 2 seconds.
+        const auto value{ToIntegral<int64_t>(*arg)};
+        if (!value || *value < MIN_BLOCK_TIME || *value > MAX_BLOCK_TIME || TIMESPAN % *value != 0) {
+            throw std::runtime_error(strprintf("-signetblocktime must be a whole number of seconds from %d to %d that divides two weeks, not '%s'.", MIN_BLOCK_TIME, MAX_BLOCK_TIME, *arg));
         }
         options.pow_target_spacing = *value;
     }

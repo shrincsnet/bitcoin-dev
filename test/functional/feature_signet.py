@@ -110,7 +110,8 @@ class SignetBasicTest(BitcoinTestFramework):
 
         self.log.info("Test that -signetblocktime needs a custom signet and a value that divides two weeks")
         self.nodes[0].assert_start_raises_init_error(extra_args=["-signetblocktime=150"], expected_msg="Error: -signetblocktime needs a custom signet: set -signetchallenge.")
-        self.nodes[0].assert_start_raises_init_error(extra_args=["-signetchallenge=51", "-signetblocktime=11"], expected_msg="Error: -signetblocktime must be a number of seconds that divides two weeks, not '11'.")
+        for value in ["11", "12", "0", "-600", "1209600", "10m", "2.5", "600s", " 600", "0x258", ""]:
+            self.nodes[0].assert_start_raises_init_error(extra_args=["-signetchallenge=51", f"-signetblocktime={value}"], expected_msg=f"Error: -signetblocktime must be a whole number of seconds from 13 to 604800 that divides two weeks, not '{value}'.")
 
 
 if __name__ == '__main__':
