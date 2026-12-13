@@ -62,6 +62,8 @@ from test_framework.script import (
     OP_CHECKSIGADD,
     OP_CHECKSIGVERIFY,
     OP_DROP,
+    OP_ENDIF,
+    OP_IF,
     OP_NOT,
     OP_NUMEQUAL,
     OP_TRUE,
@@ -537,6 +539,25 @@ class P2MRTest(BitcoinTestFramework):
             with open(os.path.join(dump_dir, "p2mr_script_vectors.json"), "w") as f:
                 json.dump(vectors, f, indent=0)
 
+    def test_minimal_if(self):
+        self.log.info("Check minimal IF arguments in both P2MR leaf versions")
+        script = CScript([OP_IF, OP_ENDIF, OP_TRUE])
+        tree = p2mr_construct([("pqc", script, LEAF_VERSION_PQC), ("ecc", script, LEAF_VERSION_ECC)])
+        funded = iter(self.fund([tree.scriptPubKey] * 4))
+        self.confirm()
+        valid = []
+        for name, leaf in tree.leaves.items():
+            # Both branches leave true. Only the encoding of the condition differs.
+            for minimal, nonminimal in [(b"", b"\x00"), (b"\x01", b"\x02")]:
+                outpoint, spent = next(funded)
+                case = Case("minimal IF", name, lambda s, value=minimal: [value])
+                tx = self.spend(outpoint, spent, leaf, case)
+                assert_equal(self.nodes[0].testmempoolaccept([tx.serialize().hex()])[0]["allowed"], True)
+                valid.append(tx)
+                bad = Case("nonminimal IF", name, lambda s, value=nonminimal: [value])
+                self.check_invalid(self.spend(outpoint, spent, leaf, bad), "OP_IF/NOTIF argument must be minimal in tapscript")
+        self.mine(valid)
+
     def test_depth_zero(self):
         node = self.nodes[0]
         self.log.info("Anyone can spend a tree of a single leaf, in a block only")
@@ -672,6 +693,7 @@ class P2MRTest(BitcoinTestFramework):
 
         self.test_cases()
         self.test_depth_zero()
+        self.test_minimal_if()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
 
