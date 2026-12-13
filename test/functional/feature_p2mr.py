@@ -18,7 +18,7 @@ import json
 import os
 import sys
 
-from test_framework.crypto import p521
+from test_framework.crypto import p521, shrincs as shrincs_crypto
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -303,6 +303,38 @@ class P2MRTest(BitcoinTestFramework):
             sig = hybrid()(s)[0]
             return sig[:p521.SIGNATURE_SIZE], sig[p521.SIGNATURE_SIZE:-1]
 
+        def wrong_sum_shrincs(s):
+            """Consistent WOTS+C chains and path, but a non-constant-sum digit vector."""
+            message = s.sighash(ALL, SH)
+            signature = s1.sign(message)
+            leaf_height = signature[0]
+            leaf_depth = shrincs_crypto.FXMSS_HEIGHT - leaf_height
+            index_size = shrincs_crypto.ceildiv(min(leaf_depth, shrincs_crypto.FXMSS_INDEX_BITS), 8)
+            leaf_index = int.from_bytes(signature[17:17 + index_size], "big")
+            offset = 17 + index_size
+            bound = b"\x00\x00" + s1.pubkey[16:32] + message
+            digest = shrincs_crypto.H_msg_sf(signature[1:17], s1.pubkey[:16], s1.pubkey[32:48], leaf_height, leaf_index, bound)
+            wrong = None
+            for counter in range(2**16):
+                if shrincs_crypto.wots_c_map_digest(s1.pubkey[:16], digest, leaf_height, leaf_index, counter) is not None:
+                    continue
+                hashed = shrincs_crypto.H_grind(s1.pubkey[:16], shrincs_crypto.WotsCGrind(leaf_height, leaf_index), digest, counter)
+                indexes = shrincs_crypto.base_2b(hashed, shrincs_crypto.WOTS_C_CHAIN_BITS, shrincs_crypto.WOTS_C_CHAIN_COUNT)
+                if sum(indexes) != shrincs_crypto.WOTS_C_CONSTANT_SUM:
+                    wrong = (counter, indexes)
+                    break
+            assert wrong is not None
+            counter, indexes = wrong
+            tree_shape, tree_depth = s1.seckey[64:66]
+            chains = []
+            for chain, index in enumerate(indexes):
+                secret = shrincs_crypto.PRF(s1.pubkey[:16], s1.seckey[:16], shrincs_crypto.WotsCPrf(leaf_height, leaf_index, tree_shape, tree_depth, chain))
+                chains.append(shrincs_crypto.wots_c_chain_iter(secret, 0, index, s1.pubkey[:16], leaf_height, leaf_index, chain))
+            wots = counter.to_bytes(2, "big") + shrincs_crypto.concat(chains)
+            malformed = signature[:offset] + wots + signature[offset + 2 + shrincs_crypto.WOTS_C_CHAINS_SIZE:]
+            assert not shrincs_crypto.shrincs_verify(message, malformed, b"", s1.pubkey)
+            return [malformed + bytes([ALL])]
+
         cases = [
             # The PQC leaf version, SHRINCS keys.
             Case("SHRINCS, stateful", "pqc_shrincs", shrincs()),
@@ -313,6 +345,7 @@ class P2MRTest(BitcoinTestFramework):
             Case("SHRINCS, with an annex", "pqc_shrincs", shrincs(), nonstandard=NONSTD_WITNESS, annex=b"\x50annex"),
             Case("SHRINCS, signature of another message", "pqc_shrincs", lambda s: [sign_pqc_shrincs(s1, flip(s.sighash(ALL, SH)), ALL)], ERR_SHRINCS),
             Case("SHRINCS, signature changed", "pqc_shrincs", changed(shrincs(), lambda sig: flip(sig, 40)), ERR_SHRINCS),
+            Case("SHRINCS, wrong constant sum with consistent chains", "pqc_shrincs", wrong_sum_shrincs, ERR_SHRINCS),
             Case("SHRINCS, signature of another key", "pqc_shrincs", shrincs(s2), ERR_SHRINCS),
             Case("SHRINCS, signed as for a hybrid key", "pqc_shrincs", shrincs(key_version=HY), ERR_SHRINCS),
             Case("SHRINCS, signed as for BIP 342", "pqc_shrincs", shrincs(key_version=0), ERR_SHRINCS),
