@@ -184,7 +184,8 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         BOOST_REQUIRE(SignatureHashSchnorr(sighash, execdata, tx, 0, hash_type, is_ecc ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
         BOOST_CHECK_EQUAL(HexStr(sighash), vec["sighash"].get_str());
 
-        // The signature is the parts, weakest first, then the hash type unless it is SIGHASH_DEFAULT.
+        // The signature is the parts, weakest first, then the hash type: always on the PQC leaf
+        // version, and unless it is SIGHASH_DEFAULT on the ECC one.
         const auto secp256k1_msg{ParseHex(vec["secp256k1_msg"].get_str())};
         const auto secp256k1_sig{ParseHex(vec["secp256k1_sig"].get_str())};
         const auto p521_msg{ParseHex(vec["p521_msg"].get_str())};
@@ -194,7 +195,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         std::vector<unsigned char> sig{secp256k1_sig};
         sig.insert(sig.end(), p521_sig.begin(), p521_sig.end());
         sig.insert(sig.end(), shrincs_sig.begin(), shrincs_sig.end());
-        if (hash_type != SIGHASH_DEFAULT) sig.push_back(hash_type);
+        if (!is_ecc || hash_type != SIGHASH_DEFAULT) sig.push_back(hash_type);
         BOOST_CHECK(stack[0] == sig);
         BOOST_CHECK_EQUAL(HexStr(sig), vec["signature"].get_str());
         // Each part is a valid signature of its message.

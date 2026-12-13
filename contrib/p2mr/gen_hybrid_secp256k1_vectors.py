@@ -56,6 +56,7 @@ FEE = 1_000
 ERR_SECP256K1 = "Invalid secp256k1 Schnorr signature of a P2MR hybrid key"
 ERR_P521 = "Invalid P-521 Schnorr signature"
 ERR_SHRINCS = "Invalid SHRINCS signature"
+ERR_HASHTYPE = "Invalid Schnorr signature hash type"
 
 
 def main():
@@ -96,7 +97,9 @@ def main():
         sighash = p2mr_sighash(tx, [spent], hash_type, 0, leaf, key_version=key_version)
         parts = make_parts(sighash)
         sig = parts["secp256k1_sig"] + parts["p521_sig"] + parts.get("shrincs_sig", b"")
-        if hash_type != SIGHASH_DEFAULT:
+        # The hash type byte is mandatory on the PQC leaf version, and optional
+        # (absent for SIGHASH_DEFAULT) on the ECC one, as in BIP 342.
+        if pqc or hash_type != SIGHASH_DEFAULT:
             sig += bytes([hash_type])
         stack = [sig, bytes(leaf.script), p2mr_control_block(leaf)]
         tx.wit.vtxinwit = [CTxInWitness()]
@@ -161,6 +164,10 @@ def main():
     sighash0 = p2mr_sighash(tx0, [spent], SIGHASH_DEFAULT, 0, tree.leaves["ecc"], key_version=0)
     add("invalid: ECC 98-byte key, signed with key_version 0", "ecc", SIGHASH_DEFAULT,
         lambda m: chained(sighash0, pqc=False), ERR_SECP256K1)
+    # On the PQC leaf version the hash type byte is mandatory, so SIGHASH_DEFAULT
+    # is written as a 0x00 byte, which is refused.
+    add("invalid: PQC 0x07, hash type byte 0x00", "pqc", SIGHASH_DEFAULT,
+        lambda m: chained(m), ERR_HASHTYPE)
 
     out = {
         "comment": "P2MR secp256k1 hybrid key types, see doc/p2mr-pqc.md. Written by contrib/p2mr/gen_hybrid_secp256k1_vectors.py. "
