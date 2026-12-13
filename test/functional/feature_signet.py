@@ -101,6 +101,18 @@ class SignetBasicTest(BitcoinTestFramework):
 
         assert_equal(self.nodes[4].submitblock(signet_blocks[0]), 'bad-signet-blksig')
 
+        self.log.info("Check the signet target spacing reported to miners")
+        def check_blocktime(expected):
+            node = self.nodes[1]
+            template = node.getblocktemplate({"rules": ["segwit", "signet"]})
+            for reply in (node.getmininginfo(), template):
+                assert_equal(reply["signet_challenge"], self.signets[0].challenge)
+                assert_equal(reply["signet_blocktime"], expected)
+
+        check_blocktime(600)
+        self.restart_node(1, extra_args=[*self.signets[0].shared_args, "-signetblocktime=150"])
+        check_blocktime(150)
+
         self.log.info("test that signet logs the network magic on node start")
         with self.nodes[0].assert_debug_log(["Signet derived magic (message start)"]):
             self.restart_node(0)

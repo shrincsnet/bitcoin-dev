@@ -433,6 +433,7 @@ class MiningTest(BitcoinTestFramework):
         mining_info = node.getmininginfo()
         assert_equal(mining_info['blocks'], 200)
         assert_equal(mining_info['chain'], self.chain)
+        assert 'signet_blocktime' not in mining_info
         assert 'currentblocktx' not in mining_info
         assert 'currentblockweight' not in mining_info
         assert_equal(mining_info['bits'], nbits_str(REGTEST_N_BITS))
@@ -449,6 +450,8 @@ class MiningTest(BitcoinTestFramework):
         self.log.info("getblocktemplate: Test default witness commitment")
         txid = int(self.wallet.send_self_transfer(from_node=node)['wtxid'], 16)
         tmpl = node.getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)
+
+        assert 'signet_blocktime' not in tmpl
 
         # Check that default_witness_commitment is present.
         assert 'default_witness_commitment' in tmpl
