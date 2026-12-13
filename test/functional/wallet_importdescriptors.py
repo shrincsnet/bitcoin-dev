@@ -19,7 +19,7 @@ import concurrent.futures
 import threading
 import time
 
-from test_framework.address import key_to_p2sh_p2wpkh, key_to_p2wpkh, script_to_p2wsh
+from test_framework.address import key_to_p2sh_p2wpkh, key_to_p2wpkh, program_to_witness, script_to_p2wsh
 from test_framework.blocktools import COINBASE_MATURITY
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.descriptors import descsum_create
@@ -78,6 +78,20 @@ class ImportDescriptorsTest(BitcoinTestFramework):
         if error_code is not None:
             assert_equal(result[0]['error']['code'], error_code)
             assert_equal(result[0]['error']['message'], error_message)
+
+    def test_p2mr_watch_only(self, wallet):
+        self.log.info("Track fixed P2MR outputs without a spending descriptor")
+        # Use distinct roots so the first import cannot satisfy the second check.
+        for kind, root in (("addr", "11" * 32), ("raw", "22" * 32)):
+            address = program_to_witness(2, root)
+            script = "5220" + root
+            desc = f"addr({address})" if kind == "addr" else f"raw({script})"
+            assert_equal(wallet.getaddressinfo(address)["ismine"], False)
+            self.test_importdesc({"desc": descsum_create(desc), "timestamp": "now"}, success=True, wallet=wallet)
+            info = wallet.getaddressinfo(address)
+            assert_equal(info["scriptPubKey"], script)
+            assert_equal(info["ismine"], True)
+            assert_equal(info["solvable"], False)
 
     def test_import_unused_key(self):
         self.log.info("Test import of unused(KEY)")
@@ -1128,6 +1142,7 @@ class ImportDescriptorsTest(BitcoinTestFramework):
             )
 
 
+        self.test_p2mr_watch_only(w1)
         self.test_import_unused_key()
         self.test_import_unused_key_existing()
         self.test_import_unused_noprivs()

@@ -392,9 +392,13 @@ not offered.
   the reference implementation of the SHRINCS draft and against an independent
   Python implementation of P-521. SHRINCS itself is a draft BIP, and its
   security analysis is new.
-- **No signing in the node.** The wallet, descriptors, PSBT and `signrawtransaction`
-  know nothing of P2MR. The wallet can pay to a P2MR address and nothing else.
-  The only signers are the test-only ones in `test/functional/test_framework`.
+- **No P2MR signing in the node.** The wallet can pay to a P2MR address.
+  A descriptor wallet with private keys disabled can also watch a known
+  P2MR output by importing a fixed `addr(...)` or `raw(...)` descriptor
+  with `importdescriptors`. Leave it inactive and omit the range. The wallet
+  recognizes the exact script, but neither descriptor supplies the Merkle
+  tree or the data needed to sign. The test signers are in
+  `test/functional/test_framework`.
 - **P-521 verification is slow:** about 0.9 ms per signature on one core of the
   machine this was written on, some 30 times a secp256k1 Schnorr signature. By
   that figure, a block full of them (about 20,000) would take 15 to 20 seconds
