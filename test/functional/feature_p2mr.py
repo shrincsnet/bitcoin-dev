@@ -518,6 +518,9 @@ class P2MRTest(BitcoinTestFramework):
                 "standard_error": case.error if case.nonstandard in (None, NONSTD_WITNESS) else case.nonstandard,
                 "ecc": case.ecc,
             })
+            # Witness policy is checked separately from the script flags.
+            if case.nonstandard == NONSTD_WITNESS:
+                vectors[-1]["witness_error"] = case.nonstandard
             if case.error is not None:
                 self.check_invalid(tx, case.error, case.nonstandard)
                 continue

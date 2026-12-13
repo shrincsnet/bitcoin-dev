@@ -4,6 +4,7 @@
 
 #include <addresstype.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <core_io.h>
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
@@ -74,6 +75,15 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         const bool is_ecc{vec["ecc"].get_bool()};
         valid += !error;
         ecc += is_ecc;
+
+        // Witness policy is separate from the script flags. A spend can pass
+        // both script checks and still be refused for a nonstandard witness.
+        CCoinsViewCache view{&CoinsViewEmpty::Get()};
+        BOOST_REQUIRE_EQUAL(tx.vin.size(), 1U);
+        view.AddCoin(tx.vin[0].prevout, Coin{prevout, /*nHeightIn=*/1, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
+        const auto witness_error{OptionalString(vec["witness_error"])};
+        if (witness_error) BOOST_CHECK_EQUAL(*witness_error, "bad-witness-nonstandard");
+        BOOST_CHECK_MESSAGE(IsWitnessStandard(tx, view) == !witness_error, comment);
 
         // Where P2MR is not active, anyone can spend the output, in a block only.
         BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS), comment);

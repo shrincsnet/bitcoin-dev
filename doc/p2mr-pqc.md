@@ -352,10 +352,22 @@ pushed, the leaf script, the control block, the unsigned and signed transactions
 the prevouts, the signature message and each part of the signature with the
 message it signs. `contrib/p2mr/gen_hybrid_secp256k1_vectors.py` writes it,
 deterministically, and the `p2mr_tests` unit test checks it against the consensus
-code. `src/test/data/p2mr_script_vectors.json` has every spend of
-`test/functional/feature_p2mr.py`, with the result under each set of rules (run
-the test with `TEST_DUMP_DIR` set to write it). The signers are in
-`test/functional/test_framework/p2mr.py`.
+code.
+
+`src/test/data/p2mr_script_vectors.json` contains the spends from
+`test_cases` in `test/functional/feature_p2mr.py`. Run the test with
+`TEST_DUMP_DIR` set to write it. The separate activation, single-leaf
+and Tripwire tests do not write rows to this file.
+
+With P2MR active, `error` and `standard_error` are the script results
+under consensus and standard script flags respectively. A null value
+means script verification succeeded under those flags. The optional
+`witness_error` records a separate witness policy rejection by the
+mempool. For example, the SHRINCS spend with an annex passes both
+script checks but has `witness_error` set to `bad-witness-nonstandard`.
+Absence of this field makes no claim about other mempool checks.
+
+The signers are in `test/functional/test_framework/p2mr.py`.
 
 ## Choices this branch makes
 

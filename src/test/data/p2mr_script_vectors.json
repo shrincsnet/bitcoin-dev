@@ -45,7 +45,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": null,
 "standard_error": null,
-"ecc": false
+"ecc": false,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "SHRINCS, signature of another message",
@@ -965,7 +966,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": "Invalid signature size for the type of the public key",
 "standard_error": "Invalid signature size for the type of the public key",
-"ecc": true
+"ecc": true,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "P-521+secp256k1, empty signature",
@@ -1053,7 +1055,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": "Push value size limit exceeded",
 "standard_error": "Push value size limit exceeded",
-"ecc": true
+"ecc": true,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "unknown key size in the ECC leaf version",
@@ -1093,7 +1096,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": null,
 "standard_error": null,
-"ecc": true
+"ecc": true,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "stack element of 520 bytes in the ECC leaf version",
@@ -1101,7 +1105,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": null,
 "standard_error": null,
-"ecc": true
+"ecc": true,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "stack element of 521 bytes in the ECC leaf version",
@@ -1109,7 +1114,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": "Push value size limit exceeded",
 "standard_error": "Push value size limit exceeded",
-"ecc": true
+"ecc": true,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "no signature in the ECC leaf version",
@@ -1149,7 +1155,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": "Witness program hash mismatch",
 "standard_error": "Witness program hash mismatch",
-"ecc": false
+"ecc": false,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "Merkle branch changed",
@@ -1205,7 +1212,8 @@
 "prevout": "a086010000000000225220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628",
 "error": "Invalid Taproot control block size",
 "standard_error": "Invalid Taproot control block size",
-"ecc": false
+"ecc": false,
+"witness_error": "bad-witness-nonstandard"
 },
 {
 "comment": "other script than committed to",
