@@ -1190,6 +1190,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
         if (args.IsArgSet("-vbparams")) {
             return InitError(_("The -vbparams option may not be used on mainnet."));
         }
+        if (args.IsArgSet("-testp2mrtripwirekey")) {
+            return InitError(_("The -testp2mrtripwirekey option may not be used on mainnet."));
+        }
     }
 
     // Also report errors from parsing before daemonization

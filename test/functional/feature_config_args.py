@@ -11,6 +11,7 @@ import re
 import tempfile
 import time
 
+from test_framework.crypto import p521
 from test_framework.netutil import UNREACHABLE_PROXY_ARG
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
@@ -508,6 +509,19 @@ class ConfArgsTest(BitcoinTestFramework):
             self.nodes[0].assert_start_raises_init_error(expected_msg=f'Error: acceptstalefeeestimates is not supported on {chain} chain.')
         util.write_config(conf_file, n=0, chain="regtest")  # Reset to regtest
 
+    def test_deployment_args_refused_on_mainnet(self):
+        self.log.info("Test that the test-only deployment options are refused on mainnet")
+        conf_file = self.nodes[0].datadir_path / "bitcoin.conf"
+        tripwire_pubkey = p521.generate_key(b"tripwire")[1]
+        for option, value in (
+            ("testactivationheight", "segwit@1"),
+            ("vbparams", "testdummy:0:1"),
+            ("testp2mrtripwirekey", tripwire_pubkey.hex()),
+        ):
+            util.write_config(conf_file, n=0, chain="", extra_config=f"{option}={value}\n")
+            self.nodes[0].assert_start_raises_init_error(expected_msg=f"Error: The -{option} option may not be used on mainnet.")
+        util.write_config(conf_file, n=0, chain="regtest")  # Reset to regtest
+
     def test_testnet3_deprecation_msg(self):
         self.log.info("Test testnet3 deprecation warning")
         t3_warning_log = "Warning: Support for testnet3 is deprecated and will be removed in an upcoming release. Consider switching to testnet4."
@@ -547,6 +561,7 @@ class ConfArgsTest(BitcoinTestFramework):
         self.test_ignored_conf()
         self.test_ignored_default_conf()
         self.test_acceptstalefeeestimates_arg_support()
+        self.test_deployment_args_refused_on_mainnet()
         self.test_testnet3_deprecation_msg()
 
         # Remove the -datadir argument so it doesn't override the config file
