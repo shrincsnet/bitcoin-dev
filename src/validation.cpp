@@ -4847,6 +4847,30 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
         return false;
     }
 
+    // A split coins flush may have written the spent Tripwire output but not
+    // its marker before the crash. Inspect undo coins rather than the current
+    // view: some inputs of this block may already be spent there.
+    bool trips_tripwire{false};
+    if ((GetBlockScriptFlags(*pindex, m_chainman) & SCRIPT_VERIFY_P2MR) && !IsP2MRTripwireTripped(inputs)) {
+        CBlockUndo block_undo;
+        if (!m_blockman.ReadBlockUndo(block_undo, *pindex) || block_undo.vtxundo.size() + 1 != block.vtx.size()) {
+            LogError("ReplayBlock(): missing or inconsistent undo data at %d, hash=%s\n", pindex->nHeight, pindex->GetBlockHash().ToString());
+            return false;
+        }
+        const auto& tripwire_bytes{m_chainman.GetConsensus().p2mr_tripwire_script};
+        const CScript tripwire_script{tripwire_bytes.begin(), tripwire_bytes.end()};
+        for (size_t i = 1; i < block.vtx.size(); ++i) {
+            const auto& prevouts{block_undo.vtxundo[i - 1].vprevout};
+            if (prevouts.size() != block.vtx[i]->vin.size()) {
+                LogError("ReplayBlock(): transaction and undo data inconsistent at %d, hash=%s\n", pindex->nHeight, pindex->GetBlockHash().ToString());
+                return false;
+            }
+            for (const Coin& coin : prevouts) {
+                if (coin.out.scriptPubKey == tripwire_script) trips_tripwire = true;
+            }
+        }
+    }
+
     for (const CTransactionRef& tx : block.vtx) {
         if (!tx->IsCoinBase()) {
             for (const CTxIn &txin : tx->vin) {
@@ -4855,6 +4879,9 @@ bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& in
         }
         // Pass check = true as every addition may be an overwrite.
         AddCoins(inputs, *tx, pindex->nHeight, true);
+    }
+    if (trips_tripwire) {
+        inputs.AddCoin(GetP2MRTripwireMarker(), Coin{CTxOut{0, CScript{} << OP_FALSE}, pindex->nHeight, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
     }
     return true;
 }
