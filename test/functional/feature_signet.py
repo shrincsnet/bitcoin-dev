@@ -89,6 +89,26 @@ class SignetBasicTest(BitcoinTestFramework):
 
         self.generate(self.nodes[0], 1, sync_fun=self.no_op)
 
+        self.log.info("Check the next target on the same signet tip with two block spacings")
+        # Give the default challenge explicitly so we can reuse the first fixture
+        # on a custom signet. Restarting disconnects node 3 from node 2.
+        args = SignetParams(challenge=SIGNET_DEFAULT_CHALLENGE).shared_args
+        self.restart_node(3, extra_args=[*args, "-signetblocktime=604800"])
+        node = self.nodes[3]
+        assert_equal(node.submitblock(signet_blocks[0]), None)
+        tip = node.getbestblockhash()
+        # Two blocks per period. The 721 seconds since genesis are clamped
+        # to one quarter of the target timespan at the first adjustment.
+        info = node.getmininginfo()
+        assert_equal(info["next"]["height"], 2)
+        assert_equal(info["next"]["bits"], "1e00ddeb")
+
+        self.restart_node(3, extra_args=[*args, "-signetblocktime=150"])
+        assert_equal(node.getbestblockhash(), tip)
+        info = node.getmininginfo()
+        assert_equal(info["next"]["height"], 2)
+        assert_equal(info["next"]["bits"], "1e0377ae")
+
         self.log.info("pregenerated signet blocks check")
 
         height = 0

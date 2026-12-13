@@ -4,13 +4,17 @@
 
 #include <chain.h>
 #include <chainparams.h>
+#include <common/args.h>
 #include <pow.h>
+#include <primitives/block.h>
 #include <test/util/random.h>
 #include <test/util/common.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
 
 #include <boost/test/unit_test.hpp>
+
+#include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(pow_tests, BasicTestingSetup)
 
@@ -208,6 +212,40 @@ BOOST_AUTO_TEST_CASE(ChainParams_TESTNET4_sanity)
 BOOST_AUTO_TEST_CASE(ChainParams_SIGNET_sanity)
 {
     sanity_check_chainparams(*m_node.args, ChainType::SIGNET);
+}
+
+BOOST_AUTO_TEST_CASE(signet_custom_retarget_interval)
+{
+    ArgsManager args;
+    args.ForceSetArg("-signetchallenge", "51");
+    const auto standard = CreateChainParams(args, ChainType::SIGNET);
+    args.ForceSetArg("-signetblocktime", "150");
+    const auto custom = CreateChainParams(args, ChainType::SIGNET);
+    const auto& ten_minutes = standard->GetConsensus();
+    const auto& short_blocks = custom->GetConsensus();
+    BOOST_REQUIRE_EQUAL(ten_minutes.nPowTargetTimespan, short_blocks.nPowTargetTimespan);
+    BOOST_REQUIRE_EQUAL(ten_minutes.DifficultyAdjustmentInterval(), 2016);
+    BOOST_REQUIRE_EQUAL(short_blocks.DifficultyAdjustmentInterval(), 8064);
+
+    // Give both schedules the same synthetic history up to the first
+    // adjustment. Only the 150-second schedule continues unchanged.
+    const auto& genesis = custom->GenesisBlock();
+    std::vector<CBlockIndex> blocks(8064);
+    for (int i = 0; i < 8064; ++i) {
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nHeight = i;
+        blocks[i].nTime = genesis.nTime + i * 150;
+        blocks[i].nBits = genesis.nBits;
+    }
+
+    const CBlockHeader next{};
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[2014], &next, ten_minutes), genesis.nBits);
+    // 2015 gaps of 150 seconds are clamped to a quarter of two weeks.
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[2015], &next, ten_minutes), 0x1e00ddebU);
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[2015], &next, short_blocks), genesis.nBits);
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[8062], &next, short_blocks), genesis.nBits);
+    // 8063 gaps span 1,209,450 seconds, slightly less than two weeks.
+    BOOST_CHECK_EQUAL(GetNextWorkRequired(&blocks[8063], &next, short_blocks), 0x1e037791U);
 }
 
 BOOST_AUTO_TEST_SUITE_END()
