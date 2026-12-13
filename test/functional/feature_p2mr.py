@@ -18,8 +18,10 @@ import json
 import os
 import sys
 
+from test_framework.blocktools import add_witness_commitment, create_block, create_coinbase
 from test_framework.crypto import p521
 from test_framework.messages import (
+    COIN,
     COutPoint,
     CTransaction,
     CTxIn,
@@ -588,6 +590,16 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(in_mempool.serialize().hex())
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
+        self.log.info("An invalid block that spends a Tripwire output does not report the Tripwire as tripped")
+        tip = node.getblock(node.getbestblockhash())
+        coinbase = create_coinbase(tip["height"] + 1)
+        coinbase.vout[0].nValue += COIN  # more than the subsidy and the fees
+        block = create_block(int(tip["hash"], 16), coinbase, ntime=tip["time"] + 1, txlist=[trip])
+        add_witness_commitment(block)
+        block.solve()
+        with node.assert_debug_log(expected_msgs=["bad-cb-amount"], unexpected_msgs=["Tripwire is tripped"]):
+            assert_equal(node.submitblock(block.serialize().hex()), "bad-cb-amount")
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
         utxos_before = node.gettxoutsetinfo()["txouts"]
         self.mine([in_block, trip])
         trip_height = node.getblockcount()
