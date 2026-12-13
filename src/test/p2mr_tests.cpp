@@ -16,6 +16,8 @@
 #include <script/p2mr.h>
 #include <script/script_error.h>
 #include <script/sigcache.h>
+#include <script/sign.h>
+#include <script/signingprovider.h>
 #include <script/solver.h>
 #include <streams.h>
 #include <test/data/p2mr_hybrid_secp256k1_vectors.json.h>
@@ -229,6 +231,22 @@ BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
     cache.ComputeEntryP521(entry96_other, msg, sig, pubkey);
     BOOST_CHECK(entry32 != entry96);
     BOOST_CHECK(entry96 != entry96_other);
+}
+
+BOOST_AUTO_TEST_CASE(preserve_external_witness)
+{
+    // The stack is opaque to the signer. Preserving it must not mark the input complete.
+    const CTxOut prevout{10000, CScript{} << OP_2 << std::vector<unsigned char>(32, 0x11)};
+    CMutableTransaction tx;
+    tx.vin.resize(1);
+    tx.vin[0].scriptWitness.stack = {{0x11}, {0x22, 0x33}};
+    const auto original{tx.vin[0].scriptWitness.stack};
+    auto data{DataFromTransaction(tx, 0, prevout)};
+    BOOST_REQUIRE(!data.complete);
+    BOOST_CHECK(!ProduceSignature(DUMMY_SIGNING_PROVIDER, DUMMY_SIGNATURE_CREATOR, prevout.scriptPubKey, data));
+    BOOST_CHECK(!data.complete);
+    UpdateInput(tx.vin[0], data);
+    BOOST_CHECK(tx.vin[0].scriptWitness.stack == original);
 }
 
 BOOST_AUTO_TEST_CASE(address)

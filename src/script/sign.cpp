@@ -797,7 +797,8 @@ bool ProduceSignature(const SigningProvider& provider, const BaseSignatureCreato
         sigdata.scriptWitness.stack = result;
         sigdata.witness = true;
         result.clear();
-    } else if (whichType == TxoutType::WITNESS_V1_TAPROOT && !P2SH) {
+    } else if (!P2SH && (whichType == TxoutType::WITNESS_V1_TAPROOT || whichType == TxoutType::WITNESS_V2_P2MR)) {
+        // Retain a witness supplied by an external signer if we cannot solve this input.
         sigdata.witness = true;
         if (solved) {
             sigdata.scriptWitness.stack = std::move(result);
