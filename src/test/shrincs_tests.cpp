@@ -70,6 +70,27 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             other_ctx.back() ^= 1;
         }
         BOOST_CHECK(!shrincs::Verify(msg, sig, other_ctx, pubkey));
+
+        // Test the last byte of one SHA-256 block and the first of the next
+        // without changing field lengths. The prefix has three 16-byte values,
+        // a 9-byte leaf address on the stateful path and a 2-byte context header.
+        constexpr size_t block_size{64};
+        const size_t ctx_offset = 3 * 16 + (sig.size() == shrincs::STATELESS_SIGNATURE_SIZE ? 0 : 9) + 2;
+        const size_t msg_offset = ctx_offset + ctx.size() + 16; // The other root.
+        for (size_t split = block_size - ctx_offset % block_size; split < ctx.size(); split += block_size) {
+            for (size_t pos : {split - 1, split}) {
+                auto changed{ctx};
+                changed[pos] ^= 1;
+                BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, sig, changed, pubkey), vec["comment"].get_str() << ", context byte " << pos);
+            }
+        }
+        for (size_t split = block_size - msg_offset % block_size; split < msg.size(); split += block_size) {
+            for (size_t pos : {split - 1, split}) {
+                auto changed{msg};
+                changed[pos] ^= 1;
+                BOOST_CHECK_MESSAGE(!shrincs::Verify(changed, sig, ctx, pubkey), vec["comment"].get_str() << ", message byte " << pos);
+            }
+        }
         BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, std::span{pubkey}.first(47)));
     }
     BOOST_CHECK_GE(valid, 25U);
