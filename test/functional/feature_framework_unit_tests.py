@@ -24,6 +24,7 @@ TEST_FRAMEWORK_MODULES = [
     "extendedkey",
     "key",
     "messages",
+    "p2mr",
     "crypto.muhash",
     "crypto.p521",
     "crypto.poly1305",

@@ -10,6 +10,8 @@ WARNING: the signers here are slow, deterministic and keep no durable signing
 state. Do not use them for anything but tests."""
 from collections import namedtuple
 import hashlib
+import unittest
+from unittest.mock import patch
 
 from .crypto import p521, shrincs
 from .key import (
@@ -83,16 +85,32 @@ class ShrincsKey:
         assert isinstance(result, tuple)
         self.seckey, self.pubkey = result
         self.counter = 0
+        self.capacity = (1 << depth) if balanced else depth + 1
 
     def sign(self, msg, *, stateless=False):
         """Sign msg with an empty context, statefully unless asked or out of leaves."""
         counter = None
-        if not stateless:
+        if not stateless and self.counter < self.capacity:
             counter = self.counter
             self.counter += 1
         sig = shrincs.shrincs_sign(msg, b"", self.seckey, counter, None)
         assert isinstance(sig, bytes)
         return sig
+
+
+class TestShrincsKey(unittest.TestCase):
+    def test_stateless_fallback(self):
+        for balanced, capacity in ((False, 3), (True, 4)):
+            with self.subTest(balanced=balanced):
+                with patch.object(shrincs, "shrincs_keygen", return_value=(b"", b"")):
+                    key = ShrincsKey(b"test", balanced=balanced, depth=2)
+                with patch.object(shrincs, "shrincs_sign", return_value=b"") as sign:
+                    key.sign(b"explicit", stateless=True)
+                    for _ in range(capacity + 2):
+                        key.sign(b"default")
+                    self.assertEqual([call.args[3] for call in sign.call_args_list],
+                                     [None, *range(capacity), None, None])
+                    self.assertEqual(key.counter, capacity)
 
 
 def generate_secp256k1_key(seed):
