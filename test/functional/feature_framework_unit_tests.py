@@ -29,6 +29,7 @@ TEST_FRAMEWORK_MODULES = [
     "crypto.poly1305",
     "crypto.ripemd160",
     "crypto.secp256k1",
+    "crypto.shrincs_tests",
     "crypto.siphash",
     "script",
     "script_util",
