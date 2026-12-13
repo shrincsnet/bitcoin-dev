@@ -38,6 +38,12 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
         BOOST_CHECK(sig.size() == shrincs::STATELESS_SIGNATURE_SIZE ||
                     (sig.size() >= shrincs::STATEFUL_SIGNATURE_SIZE_MIN && sig.size() <= shrincs::STATEFUL_SIGNATURE_SIZE_MAX));
 
+        // The message and context have the same type. Exchange their roles
+        // only when the replacement context also fits the size bound.
+        if (msg != ctx && msg.size() <= shrincs::CONTEXT_SIZE_MAX) {
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(ctx, sig, msg, pubkey), vec["comment"].get_str() << ", exchanged message and context");
+        }
+
         // A valid signature stops verifying when any part of it, the key, the
         // message or the context changes. Flipping every byte of a stateless
         // signature is slow, so sample those.
