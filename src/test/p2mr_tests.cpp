@@ -9,6 +9,7 @@
 #include <crypto/sha512.h>
 #include <crypto/shrincs.h>
 #include <key_io.h>
+#include <policy/feerate.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
@@ -250,6 +251,19 @@ BOOST_AUTO_TEST_CASE(address)
     // Other sizes of witness v2 programs are not P2MR.
     BOOST_CHECK(Solver(CScript{} << OP_2 << std::vector<unsigned char>(20), solutions) == TxoutType::WITNESS_UNKNOWN);
     SelectParams(ChainType::REGTEST);
+}
+
+BOOST_AUTO_TEST_CASE(dust_threshold)
+{
+    const CScript script{CScript{} << OP_2 << std::vector<unsigned char>(32, 0x11)};
+    const CFeeRate dust_rate{DUST_RELAY_TX_FEE};
+    // A 43-byte output plus the generic 67-vbyte witness input estimate.
+    CTxOut output{329, script};
+    BOOST_CHECK_EQUAL(GetDustThreshold(output, dust_rate), 330);
+    BOOST_CHECK(IsDust(output, dust_rate));
+    output.nValue = 330;
+    BOOST_CHECK(!IsDust(output, dust_rate));
+    BOOST_CHECK_EQUAL(GetDustThreshold(output, CFeeRate{1000}), 110);
 }
 
 BOOST_AUTO_TEST_CASE(tripwire)

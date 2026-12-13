@@ -226,6 +226,13 @@ hash type) in a spend of the ECC leaf version, and stack elements of more than 8
 bytes in a spend of leaf version `0xc0`, as in Taproot (5778 bytes if its script
 contains `OP_CHECKSHRINCS*`, see HashCover below). Paying to a P2MR address is standard everywhere.
 
+The dust calculation uses the same 67 vbyte input estimate as for other
+witness programs. A P2MR output takes 43 bytes, so at the default dust
+relay rate of 3,000 sat/kvB the threshold is (43 + 67) × 3 = 330 sat.
+This is a policy threshold. To estimate the fee for a spend, account for
+the actual witness, including the script and control block. Even the
+smallest stateful SHRINCS signature alone adds 548 bytes to the witness.
+
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
 
