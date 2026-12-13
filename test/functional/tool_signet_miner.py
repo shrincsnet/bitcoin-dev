@@ -4,7 +4,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """Test signet miner tool"""
 
+import importlib.machinery
+import importlib.util
 import json
+import logging
 import os.path
 import shlex
 import subprocess
@@ -84,6 +87,47 @@ class SignetMinerTest(BitcoinTestFramework):
             ], check=True, stderr=subprocess.STDOUT)
         assert_equal(node.getblockcount(), n_blocks + 1)
 
+    def test_block_time(self, node):
+        base_dir = self.config["environment"]["SRCDIR"]
+        signet_miner_path = os.path.join(base_dir, "contrib", "signet", "miner")
+        loader = importlib.machinery.SourceFileLoader("signet_miner", signet_miner_path)
+        miner = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        # Loading the miner configures the root logger: keep the test's own logging.
+        root = logging.getLogger()
+        handlers, level = root.handlers[:], root.level
+        loader.exec_module(miner)
+        root.handlers[:], root.level = handlers, level
+        target = miner.nbits_to_target(DIFF_1_N_BITS)
+        # At the target difficulty, without --poisson, the next block is due after one interval.
+        for block_time in [600, 150]:
+            gen = miner.Generate(ultimate_target=target, max_interval=3 * block_time, block_time=block_time)
+            assert_equal(gen.next_block_delta(DIFF_1_N_BITS, "00" * 32), block_time * 2016 / 2015)
+
+        rpc_argv = node.binaries.rpc_argv() + [f"-datadir={node.datadir_path}"]
+        util_argv = node.binaries.util_argv() + ["grind"]
+        def run_miner(*args):
+            return subprocess.run([
+                    sys.executable,
+                    signet_miner_path,
+                    f'--cli={shlex.join(rpc_argv)}',
+                    'generate',
+                    f'--address={node.getnewaddress()}',
+                    f'--grind-cmd={shlex.join(util_argv)}',
+                    f'--nbits={DIFF_1_N_BITS:08x}',
+                    f'--set-block-time={int(time.time())}',
+                    '--poolnum=99',
+                    *args,
+                ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        # The smallest --max-interval scales with --block-time (it was a fixed 960 seconds).
+        # (The miner exits with status 0 on these errors, so check its output.)
+        n_blocks = node.getblockcount()
+        res = run_miner('--block-time=150', '--max-interval=239')
+        assert "--max-interval must be at least 1.6 times --block-time (240)" in res.stdout
+        assert_equal(node.getblockcount(), n_blocks)
+        res = run_miner('--block-time=150', '--max-interval=240')
+        assert "--max-interval must be" not in res.stdout
+        assert_equal(node.getblockcount(), n_blocks + 1)
+
     # generate block using the signet miner tool genpsbt and solvepsbt commands
     def mine_block_manual(self, node, *, sign):
         n_blocks = node.getblockcount()
@@ -145,6 +189,9 @@ class SignetMinerTest(BitcoinTestFramework):
         self.log.info("Signet node with trivial challenge (push sha256 hash)")
         self.mine_block(node)
         assert get_signet_commitment(get_segwit_commitment(node)) is None
+
+        self.log.info("The miner paces blocks to --block-time, the -signetblocktime of the network")
+        self.test_block_time(node)
 
         self.log.info("Manual mining with a trivial challenge doesn't require a PSBT")
         self.mine_block_manual(node, sign=False)
