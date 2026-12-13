@@ -53,6 +53,10 @@ def point_add(a, b):
 
 def point_mul(k, a):
     """Multiply a point by a scalar."""
+    if k < 0:
+        if a is INFINITY:
+            return INFINITY
+        k, a = -k, (a[0], -a[1] % P)
     r = INFINITY
     for i in reversed(range(k.bit_length())):
         r = point_add(r, r)
@@ -63,7 +67,7 @@ def point_mul(k, a):
 
 def lift_x(x):
     """The point with X coordinate x and even Y coordinate, or None."""
-    if x >= P:
+    if not 0 <= x < P:
         return None
     c = (x**3 - 3 * x + B) % P
     y = pow(c, (P + 1) // 4, P)
@@ -140,6 +144,10 @@ class TestFrameworkP521(unittest.TestCase):
         self.assertEqual((GY * GY - GX**3 + 3 * GX - B) % P, 0)
         self.assertIs(point_mul(ORDER, G), INFINITY)
         self.assertEqual(point_mul(ORDER - 1, G), (GX, P - GY))
+        self.assertEqual(point_mul(-5, G), point_mul(ORDER - 5, G))
+        self.assertIsNone(point_mul(-1, INFINITY))
+        self.assertEqual(lift_x(GX), G)
+        self.assertIsNone(lift_x(GX - P))
 
     def test_sign_verify(self):
         for i in range(4):
