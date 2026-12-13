@@ -321,9 +321,18 @@ height on every node of the network:
     testactivationheight=p2mr@1
 
 All nodes of the network must use the same height, and a node without this branch
-(or without the option) does not enforce the rules: it follows the chain as long
-as the miners enforce them, which is what makes this a soft fork. Mine with
-`contrib/signet/miner` as on any custom signet (see `contrib/signet/README.md`).
+(or without the `testactivationheight` option) does not enforce the rules: it
+follows the chain as long as the miners enforce them, which is what makes this a
+soft fork.
+
+That holds only at the default block time. `signetblocktime` is not a soft fork:
+it changes how many blocks pass between difficulty adjustments (8064 at 150
+seconds, not 2016), so every node needs this branch and the same value. A node
+without the option, or with another value, computes the adjustments over other
+blocks and rejects the chain at the first one where the results differ.
+
+Mine with `contrib/signet/miner` as on any custom signet (see
+`contrib/signet/README.md`).
 
 `getdeploymentinfo` shows the deployments (`p2mr`, and `hashcover` where it has a
 height) and the `P2MR` and `CHECKSHRINCS` script flags, and
