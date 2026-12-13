@@ -96,12 +96,13 @@ BOOST_AUTO_TEST_CASE(malformed_input)
 {
     const std::vector<unsigned char> pubkey(shrincs::PUBKEY_SIZE, 0x42);
     const std::vector<unsigned char> msg(32, 0x01);
-    // Every size up to past the largest signature, for every kind of indicator byte.
+    // Check every length through 20 bytes past the largest signature for each selected indicator.
+    std::vector<unsigned char> sig(shrincs::SIGNATURE_SIZE_MAX + 20, 0);
     for (const unsigned char indicator : {0x00, 0x01, 0x7f, 0xbf, 0xc0, 0xfd, 0xfe, 0xff}) {
-        for (size_t size = 0; size <= shrincs::SIGNATURE_SIZE_MAX + 20; size += (size < 700 ? 1 : 13)) {
-            std::vector<unsigned char> sig(size, 0);
-            if (size > 0) sig[0] = indicator;
-            BOOST_CHECK(!shrincs::Verify(msg, sig, {}, pubkey));
+        sig[0] = indicator;
+        for (size_t size = 0; size <= sig.size(); ++size) {
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, std::span{sig}.first(size), {}, pubkey),
+                                "indicator " << int{indicator} << ", signature size " << size);
         }
     }
     // A context that is too long is rejected.
