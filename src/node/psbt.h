@@ -6,6 +6,7 @@
 #define BITCOIN_NODE_PSBT_H
 
 #include <psbt.h>
+#include <script/verify_flags.h>
 
 #include <optional>
 
@@ -50,9 +51,10 @@ struct PSBTAnalysis {
  * Provides helpful miscellaneous information about where a PSBT is in the signing workflow.
  *
  * @param[in] psbtx the PSBT to analyze
+ * @param[in] p2mr_flags Active script flags for P2MR inputs
  * @return A PSBTAnalysis with information about the provided PSBT.
  */
-PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx);
+PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, script_verify_flags p2mr_flags = {});
 } // namespace node
 
 #endif // BITCOIN_NODE_PSBT_H

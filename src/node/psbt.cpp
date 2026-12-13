@@ -13,7 +13,7 @@
 #include <numeric>
 
 namespace node {
-PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
+PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx, script_verify_flags p2mr_flags)
 {
     // Go through each input and build status
     PSBTAnalysis result;
@@ -67,12 +67,12 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
         }
 
         // Check if it is final
-        if (!PSBTInputSignedAndVerified(psbtx, i, &txdata)) {
+        if (!PSBTInputSignedAndVerified(psbtx, i, &txdata, p2mr_flags)) {
             input_analysis.is_final = false;
 
             // Figure out what is missing
             SignatureData outdata;
-            const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, /*options*/{}, &outdata);
+            const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, /*options*/{}, &outdata, p2mr_flags);
             bool complete = sign_result.has_value();
 
             // Things are missing
@@ -131,8 +131,13 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
             PSBTInput& input = psbtx.inputs[i];
             Coin newcoin;
 
-            const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, /*options=*/{});
-            if (!sign_result.has_value() || !input.GetUTXO(newcoin.out)) {
+            // Reuse final fields already verified with the spent outputs above.
+            // Only unfinished inputs need dummy signatures for the size estimate.
+            if (!result.inputs[i].is_final && !SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, /*options=*/{}).has_value()) {
+                success = false;
+                break;
+            }
+            if (!input.GetUTXO(newcoin.out)) {
                 success = false;
                 break;
             } else {

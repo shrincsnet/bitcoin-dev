@@ -25,6 +25,7 @@ from test_framework.messages import (
     CTxIn,
     CTxInWitness,
     CTxOut,
+    tx_from_hex,
 )
 from test_framework.p2mr import (
     ECC_KEY_VERSION_HYBRID_SECP256K1,
@@ -51,6 +52,14 @@ from test_framework.p2mr import (
     sign_pqc_hybrid_secp256k1,
     sign_pqc_shrincs,
     sign_secp256k1,
+)
+from test_framework.psbt import (
+    PSBT,
+    PSBT_GLOBAL_UNSIGNED_TX,
+    PSBT_IN_FINAL_SCRIPTWITNESS,
+    PSBT_IN_NON_WITNESS_UTXO,
+    PSBT_IN_WITNESS_UTXO,
+    PSBTMap,
 )
 from test_framework.script import (
     CScript,
@@ -557,6 +566,32 @@ class P2MRTest(BitcoinTestFramework):
             tx.wit.vtxinwit[0].scriptWitness.stack = stack
             self.check_invalid(tx, error)
 
+    def check_finalized_psbt(self, node, funding, tx, *, complete):
+        """Check the same external witness with either representation of its prevout."""
+        prevout = tx.vin[0].prevout
+        assert_equal(prevout.hash, funding.txid_int)
+        for field, data in [
+            (PSBT_IN_WITNESS_UTXO, funding.vout[prevout.n].serialize()),
+            (PSBT_IN_NON_WITNESS_UTXO, funding.serialize_without_witness()),
+        ]:
+            psbt = PSBT(
+                g=PSBTMap({PSBT_GLOBAL_UNSIGNED_TX: tx.serialize_without_witness()}),
+                i=[PSBTMap({field: data, PSBT_IN_FINAL_SCRIPTWITNESS: tx.wit.vtxinwit[0].serialize()})],
+                o=[PSBTMap()],
+            ).to_base64()
+            analysis = node.analyzepsbt(psbt)
+            assert_equal(analysis["inputs"][0]["has_utxo"], True)
+            assert_equal(analysis["inputs"][0]["is_final"], complete)
+            assert_equal(analysis["next"] == "extractor", complete)
+            result = node.finalizepsbt(psbt)
+            assert_equal(result["complete"], complete)
+            if complete:
+                assert_equal(analysis["estimated_vsize"], tx.get_vsize())
+                assert_equal(result["hex"], tx.serialize().hex())
+            else:
+                assert "hex" not in result
+                assert_equal(PSBT.from_base64(result["psbt"]).i[0].map[PSBT_IN_FINAL_SCRIPTWITNESS], tx.wit.vtxinwit[0].serialize())
+
     def test_tripwire(self):
         node = self.nodes[0]
         self.log.info("The Tripwire")
@@ -574,6 +609,7 @@ class P2MRTest(BitcoinTestFramework):
         funded = self.fund([script, script] + [self.tree.scriptPubKey] * 8)
         self.confirm()
         tripwires, coins = funded[:2], funded[2:]
+        funding = tx_from_hex(node.getrawtransaction(f"{funded[0][0].hash:064x}", False, node.getbestblockhash()))
         ecc_leaf, pqc_leaf = self.tree.leaves["ecc_p521"], self.tree.leaves["pqc_shrincs"]
 
         self.log.info("A Tripwire output cannot be spent without its key")
@@ -585,6 +621,10 @@ class P2MRTest(BitcoinTestFramework):
         in_block = self.spend(*coins[1], ecc_leaf, ecc_case)
         in_mempool_pqc = self.spend(*coins[2], pqc_leaf, pqc_case)
         later = self.spend(*coins[3], ecc_leaf, ecc_case)
+        self.log.info("Check externally finalized P2MR inputs with and without activation")
+        for tx in (in_mempool_pqc, later):
+            self.check_finalized_psbt(node, funding, tx, complete=True)
+            self.check_finalized_psbt(self.nodes[2], funding, tx, complete=False)
         node.sendrawtransaction(in_mempool.serialize().hex())
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
@@ -598,6 +638,9 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(self.nodes[2].getp2mrtripwireinfo()["tripped"], False)
         # Two inputs are spent, two outputs and the block's coinbase are made, and the marker is added.
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
+
+        self.check_finalized_psbt(node, funding, later, complete=False)
+        self.check_finalized_psbt(node, funding, in_mempool_pqc, complete=True)
 
         self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
         assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
@@ -632,6 +675,7 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
         assert_equal(node.testmempoolaccept([later.serialize().hex()])[0]["allowed"], True)
+        self.check_finalized_psbt(node, funding, later, complete=True)
         node.reconsiderblock(trip_hash)
         assert_equal(node.getbestblockhash(), tip)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)

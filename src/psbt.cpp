@@ -549,7 +549,14 @@ bool PSBTInputSigned(const PSBTInput& input)
     return !input.final_script_sig.empty() || !input.final_script_witness.IsNull();
 }
 
-bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned int input_index, const PrecomputedTransactionData* txdata)
+static bool IsP2MRInput(const CTxOut& utxo)
+{
+    int version;
+    std::vector<unsigned char> program;
+    return utxo.scriptPubKey.IsWitnessProgram(version, program) && version == 2 && program.size() == WITNESS_V2_P2MR_SIZE;
+}
+
+bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned int input_index, const PrecomputedTransactionData* txdata, script_verify_flags p2mr_flags)
 {
     CTxOut utxo;
     assert(input_index < psbt.inputs.size());
@@ -576,10 +583,14 @@ bool PSBTInputSignedAndVerified(const PartiallySignedTransaction& psbt, unsigned
         return false;
     }
     const CMutableTransaction& tx = *unsigned_tx;
+    auto flags{STANDARD_SCRIPT_VERIFY_FLAGS};
+    if (IsP2MRInput(utxo)) {
+        flags |= p2mr_flags & (P2MR_SCRIPT_VERIFY_FLAGS | HASHCOVER_SCRIPT_VERIFY_FLAGS);
+    }
     if (txdata) {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, *txdata, MissingDataBehavior::FAIL});
     } else {
-        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, STANDARD_SCRIPT_VERIFY_FLAGS, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
+        return VerifyScript(input.final_script_sig, utxo.scriptPubKey, &input.final_script_witness, flags, MutableTransactionSignatureChecker{&tx, input_index, utxo.nValue, MissingDataBehavior::FAIL});
     }
 }
 
@@ -640,7 +651,7 @@ std::optional<PrecomputedTransactionData> PrecomputePSBTData(const PartiallySign
     return txdata;
 }
 
-util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index, const PrecomputedTransactionData* txdata, const common::PSBTFillOptions& options,  SignatureData* out_sigdata)
+util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, PartiallySignedTransaction& psbt, int index, const PrecomputedTransactionData* txdata, const common::PSBTFillOptions& options,  SignatureData* out_sigdata, script_verify_flags p2mr_flags)
 {
     PSBTInput& input = psbt.inputs.at(index);
     std::optional<CMutableTransaction> unsigned_tx = psbt.GetUnsignedTx();
@@ -649,7 +660,7 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
     }
     const CMutableTransaction& tx = *unsigned_tx;
 
-    if (PSBTInputSignedAndVerified(psbt, index, txdata)) {
+    if (PSBTInputSignedAndVerified(psbt, index, txdata, p2mr_flags)) {
         return {};
     }
 
@@ -681,6 +692,11 @@ util::Expected<void, PSBTError> SignPSBTInput(const SigningProvider& provider, P
     } else {
         return util::Unexpected{PSBTError::MISSING_INPUTS};
     }
+
+    // Verification above failed. FillSignatureData marks final fields complete
+    // even when they were supplied by an external signer. We cannot sign P2MR
+    // here, so keep the fields intact and report the input as incomplete.
+    if (sigdata.complete && IsP2MRInput(utxo)) return util::Unexpected{PSBTError::INCOMPLETE};
 
     // Get the sighash type
     // If both the field and the parameter are provided, they must match
@@ -794,7 +810,7 @@ void RemoveUnnecessaryTransactions(PartiallySignedTransaction& psbtx)
     }
 }
 
-bool FinalizePSBT(PartiallySignedTransaction& psbtx)
+bool FinalizePSBT(PartiallySignedTransaction& psbtx, script_verify_flags p2mr_flags)
 {
     // Finalize input signatures -- in case we have partial signatures that add up to a complete
     //   signature, but have not combined them yet (e.g. because the combiner that created this
@@ -808,18 +824,18 @@ bool FinalizePSBT(PartiallySignedTransaction& psbtx)
     const PrecomputedTransactionData& txdata = *txdata_res;
     for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
         PSBTInput& input = psbtx.inputs.at(i);
-        const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, {.sighash_type = input.sighash_type, .finalize = true}, /*out_sigdata=*/nullptr);
+        const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, {.sighash_type = input.sighash_type, .finalize = true}, /*out_sigdata=*/nullptr, p2mr_flags);
         complete &= sign_result.has_value();
     }
 
     return complete;
 }
 
-bool FinalizeAndExtractPSBT(PartiallySignedTransaction& psbtx, CMutableTransaction& result)
+bool FinalizeAndExtractPSBT(PartiallySignedTransaction& psbtx, CMutableTransaction& result, script_verify_flags p2mr_flags)
 {
     // It's not safe to extract a PSBT that isn't finalized, and there's no easy way to check
     //   whether a PSBT is finalized without finalizing it, so we just do this.
-    if (!FinalizePSBT(psbtx)) {
+    if (!FinalizePSBT(psbtx, p2mr_flags)) {
         return false;
     }
 

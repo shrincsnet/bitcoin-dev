@@ -1427,4 +1427,7 @@ bool IsP2MRTripwireTripped(const CCoinsViewCache& view);
 
 script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman);
 
+/** Script flags for mempool policy at the current tip, including active deployments. */
+script_verify_flags GetPolicyScriptFlags(Chainstate& chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
 #endif // BITCOIN_VALIDATION_H

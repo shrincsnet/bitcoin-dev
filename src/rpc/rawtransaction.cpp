@@ -1669,12 +1669,21 @@ static RPCMethod combinepsbt()
     };
 }
 
+// Snapshot the flags before checking signatures, without holding cs_main during verification.
+static script_verify_flags GetPSBTScriptFlags(const JSONRPCRequest& request)
+{
+    auto& chainman{EnsureAnyChainman(request.context)};
+    LOCK(cs_main);
+    return GetPolicyScriptFlags(chainman.CurrentChainstate());
+}
+
 static RPCMethod finalizepsbt()
 {
     return RPCMethod{"finalizepsbt",
                 "Finalize the inputs of a PSBT. If the transaction is fully signed, it will produce a\n"
                 "network serialized transaction which can be broadcast with sendrawtransaction. Otherwise a PSBT will be\n"
                 "created which has the final_scriptSig and final_scriptwitness fields filled for inputs that are complete.\n"
+                "Externally finalized P2MR inputs are checked using the active script rules.\n"
                 "Implements the Finalizer and Extractor roles.\n",
                 {
                     {"psbt", RPCArg::Type::STR, RPCArg::Optional::NO, "A base64 string of a PSBT"},
@@ -1704,7 +1713,7 @@ static RPCMethod finalizepsbt()
     bool extract = request.params[1].isNull() || (!request.params[1].isNull() && request.params[1].get_bool());
 
     CMutableTransaction mtx;
-    bool complete = FinalizeAndExtractPSBT(psbtx, mtx);
+    bool complete = FinalizeAndExtractPSBT(psbtx, mtx, GetPSBTScriptFlags(request));
 
     UniValue result(UniValue::VOBJ);
     DataStream ssTx{};
@@ -2024,7 +2033,7 @@ static RPCMethod analyzepsbt()
     }
     const PartiallySignedTransaction& psbtx = *psbt_res;
 
-    PSBTAnalysis psbta = AnalyzePSBT(psbtx);
+    PSBTAnalysis psbta = AnalyzePSBT(psbtx, GetPSBTScriptFlags(request));
 
     UniValue result(UniValue::VOBJ);
     UniValue inputs_result(UniValue::VARR);

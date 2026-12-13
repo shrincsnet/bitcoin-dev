@@ -1134,17 +1134,7 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CTransaction& tx = *ws.m_ptx;
     TxValidationState& state = ws.m_state;
 
-    // The P2MR rules are not part of the standard flags, as they are not deployed on
-    // every network. Where they are not active, spends of witness v2 outputs are rejected
-    // by SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
-    script_verify_flags scriptVerifyFlags{STANDARD_SCRIPT_VERIFY_FLAGS | (GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman) & P2MR_SCRIPT_VERIFY_FLAGS)};
-    if ((scriptVerifyFlags & SCRIPT_VERIFY_P2MR) && IsP2MRTripwireTripped(m_active_chainstate.CoinsTip())) {
-        scriptVerifyFlags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
-    }
-    // HashCover's rules apply to the mempool once they apply to the next block.
-    if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
-        scriptVerifyFlags |= HASHCOVER_SCRIPT_VERIFY_FLAGS;
-    }
+    const auto scriptVerifyFlags{GetPolicyScriptFlags(m_active_chainstate)};
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2268,6 +2258,23 @@ DisconnectResult Chainstate::DisconnectBlock(const CBlock& block, const CBlockIn
 bool IsP2MRTripwireTripped(const CCoinsViewCache& view)
 {
     return view.HaveCoin(GetP2MRTripwireMarker());
+}
+
+script_verify_flags GetPolicyScriptFlags(Chainstate& chainstate)
+{
+    AssertLockHeld(cs_main);
+    // The P2MR rules are not part of the standard flags, as they are not deployed on
+    // every network. Where they are not active, spends of witness v2 outputs are rejected
+    // by SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
+    script_verify_flags flags{STANDARD_SCRIPT_VERIFY_FLAGS | (GetBlockScriptFlags(*chainstate.m_chain.Tip(), chainstate.m_chainman) & P2MR_SCRIPT_VERIFY_FLAGS)};
+    if ((flags & SCRIPT_VERIFY_P2MR) && IsP2MRTripwireTripped(chainstate.CoinsTip())) {
+        flags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
+    }
+    // HashCover's rules apply to the mempool once they apply to the next block.
+    if (DeploymentActiveAfter(chainstate.m_chain.Tip(), chainstate.m_chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
+        flags |= HASHCOVER_SCRIPT_VERIFY_FLAGS;
+    }
+    return flags;
 }
 
 script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const ChainstateManager& chainman)
