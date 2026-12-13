@@ -8,6 +8,7 @@
 #include <chainparamsbase.h>
 #include <common/args.h>
 #include <consensus/params.h>
+#include <crypto/p521.h>
 #include <deploymentinfo.h>
 #include <tinyformat.h>
 #include <util/chaintype.h>
@@ -47,8 +48,10 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
 
     if (const auto tripwire_key{args.GetArg("-testp2mrtripwirekey")}) {
         const auto key{TryParseHex<uint8_t>(*tripwire_key)};
-        if (!key || key->size() != 66) {
-            throw std::runtime_error(strprintf("-testp2mrtripwirekey must be 66 bytes of hex, not '%s'.", *tripwire_key));
+        // An X coordinate that is not on the curve passes a size check, but
+        // nobody can sign for it, so the Tripwire output could never be spent.
+        if (!key || !p521::IsValidPubKey(*key)) {
+            throw std::runtime_error(strprintf("-testp2mrtripwirekey must be 66 bytes of hex encoding the X coordinate of a P-521 point, not '%s'.", *tripwire_key));
         }
         options.p2mr_tripwire_key = *key;
     }

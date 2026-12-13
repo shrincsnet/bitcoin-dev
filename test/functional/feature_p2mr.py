@@ -674,6 +674,17 @@ class P2MRTest(BitcoinTestFramework):
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
+        self.test_off_curve_tripwire_key()
+
+    def test_off_curve_tripwire_key(self):
+        self.log.info("An X coordinate that is not on the curve is refused as a Tripwire key")
+        off_curve = (3).to_bytes(p521.ELEMENT_SIZE, "big")
+        assert p521.lift_x(int.from_bytes(off_curve, "big")) is None
+        self.stop_node(2)
+        self.nodes[2].assert_start_raises_init_error(
+            extra_args=[f"-testp2mrtripwirekey={off_curve.hex()}"],
+            expected_msg=f"Error: -testp2mrtripwirekey must be 66 bytes of hex encoding the X coordinate of a P-521 point, not '{off_curve.hex()}'.",
+        )
 
 
 if __name__ == '__main__':
