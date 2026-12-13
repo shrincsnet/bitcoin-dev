@@ -117,6 +117,16 @@ class SignetMinerTest(BitcoinTestFramework):
         assert_equal(node.getblockcount(), n_blocks + 1)
 
     def run_test(self):
+        self.log.info("Check exit status for command and interval errors")
+        miner = os.path.join(self.config["environment"]["SRCDIR"], "contrib", "signet", "miner")
+        for args, error in [
+            ([], "Must specify command"),
+            (["generate", "--descriptor=raw(51)", "--min-nbits", "--max-interval=1"], "--max-interval must be at least"),
+        ]:
+            result = subprocess.run([sys.executable, miner, *args], capture_output=True, text=True)
+            assert_equal(result.returncode, 1)
+            assert error in result.stderr, result.stderr
+
         self.log.info("Signet node with single signature challenge")
         node = self.nodes[0]
         # import private key needed for signing block
