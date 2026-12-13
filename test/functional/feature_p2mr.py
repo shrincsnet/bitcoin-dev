@@ -487,7 +487,7 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.getdeploymentinfo()["deployments"]["p2mr"], {"type": "buried", "active": False, "height": ACTIVATION_HEIGHT})
         assert "p2mr" not in self.nodes[2].getdeploymentinfo()["deployments"]
         assert_equal(node.getp2mrtripwireinfo()["active"], False)
-        (outpoint, spent), = self.fund([self.tree.scriptPubKey])
+        (outpoint, spent), block_input, policy_input = self.fund([self.tree.scriptPubKey] * 3)
         assert_equal(node.decodescript(self.tree.scriptPubKey.hex())["type"], "witness_v2_p2mr")
         assert node.decodescript(self.tree.scriptPubKey.hex())["address"].startswith("bcrt1z")
         self.confirm()
@@ -496,6 +496,7 @@ class P2MRTest(BitcoinTestFramework):
         assert_raises_rpc_error(-26, NONSTD_WITNESS_VERSION, node.sendrawtransaction, tx.serialize().hex())
         self.mine([tx])
         assert_equal(node.getrawmempool(), [])
+        return block_input, policy_input
 
     def test_cases(self):
         node = self.nodes[0]
@@ -662,13 +663,34 @@ class P2MRTest(BitcoinTestFramework):
         self.generate(self.wallet, 10, sync_fun=self.sync_blocks)
         self.generate(node, 100, sync_fun=self.sync_blocks)
 
-        self.test_before_activation()
+        block_input, policy_input = self.test_before_activation()
 
         self.log.info("Activate P2MR")
         self.generate(node, ACTIVATION_HEIGHT - 1 - node.getblockcount(), sync_fun=self.sync_blocks)
+        # "active" describes the block after the queried block. The script
+        # flags describe the queried block itself, even for historical queries.
+        before = node.getbestblockhash()
         assert_equal(node.getdeploymentinfo()["deployments"]["p2mr"]["active"], True)
-        self.generate(node, 1, sync_fun=self.sync_blocks)
-        assert "P2MR" in node.getdeploymentinfo()["script_flags"]
+        assert_equal(node.getp2mrtripwireinfo()["active"], True)
+
+        # Block H can include this spend. Mempool policy still uses the
+        # flags at tip H-1. Keep a second output to retry the same bytes at H.
+        case = Case("activation", "pqc_drop", lambda s: [b""])
+        leaf = self.tree.leaves[case.leaf]
+        block_tx = self.spend(*block_input, leaf, case)
+        probe = self.spend(*policy_input, leaf, case).serialize().hex()
+        assert_raises_rpc_error(-26, NONSTD_WITNESS_VERSION, node.sendrawtransaction, probe)
+        self.mine([block_tx])
+        assert_equal(node.testmempoolaccept([probe])[0]["allowed"], True)
+        assert_equal(node.getp2mrtripwireinfo()["active"], True)
+        for block, active, enforced in [
+            (node.getblockhash(ACTIVATION_HEIGHT - 2), False, False),
+            (before, True, False),
+            (node.getbestblockhash(), True, True),
+        ]:
+            info = node.getdeploymentinfo(block)
+            assert_equal(info["deployments"]["p2mr"]["active"], active)
+            assert_equal("P2MR" in info["script_flags"], enforced)
 
         self.test_cases()
         self.test_depth_zero()
