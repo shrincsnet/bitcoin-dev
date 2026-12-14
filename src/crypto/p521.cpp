@@ -162,12 +162,28 @@ void Normalize(Fe& a)
     if (is_p) a = FE_ZERO;
 }
 
+/**
+ * Propagate carries of limbs below 2^62 in one parallel step: every limb keeps
+ * its low bits and takes the carry of its neighbour below, so there is no chain
+ * of dependent operations. The output limbs are below 2^58 + 2^5. Unlike Carry,
+ * limbs may end up as large as 2^58 + 2^5 rather than within their width, which
+ * is fine for everything but Normalize().
+ */
+Fe CarryParallel(const Fe& a)
+{
+    Fe r;
+    // 2^521 = 1 (mod p): the carry out of the top limb wraps to the bottom.
+    r.v[0] = (a.v[0] & LIMB_MASK) + (a.v[LIMBS - 1] >> TOP_BITS);
+    for (unsigned i = 1; i < LIMBS - 1; ++i) r.v[i] = (a.v[i] & LIMB_MASK) + (a.v[i - 1] >> LIMB_BITS);
+    r.v[LIMBS - 1] = (a.v[LIMBS - 1] & TOP_MASK) + (a.v[LIMBS - 2] >> LIMB_BITS);
+    return r;
+}
+
 Fe Add(const Fe& a, const Fe& b)
 {
     Fe r;
     for (unsigned i = 0; i < LIMBS; ++i) r.v[i] = a.v[i] + b.v[i];
-    Carry(r);
-    return r;
+    return CarryParallel(r);
 }
 
 Fe Sub(const Fe& a, const Fe& b)
@@ -176,8 +192,7 @@ Fe Sub(const Fe& a, const Fe& b)
     Fe r;
     for (unsigned i = 0; i < LIMBS - 1; ++i) r.v[i] = a.v[i] + 4 * LIMB_MASK - b.v[i];
     r.v[LIMBS - 1] = a.v[LIMBS - 1] + 4 * TOP_MASK - b.v[LIMBS - 1];
-    Carry(r);
-    return r;
+    return CarryParallel(r);
 }
 
 /** Carry nine columns of a product, each below 2^125, into an element. */
@@ -252,11 +267,13 @@ Fe Sqr(const Fe& a)
     return Reduce(c0, c1, c2, c3, c4, c5, c6, c7, c8);
 }
 
-/** a * 2^k for a small k. */
-Fe MulPow2(Fe a, unsigned k)
+/** a * 2^k for k <= 3, with a single carry step. */
+Fe MulPow2(const Fe& a, unsigned k)
 {
-    while (k--) a = Add(a, a);
-    return a;
+    // Limbs below 2^59 stay below 2^62.
+    Fe r;
+    for (unsigned i = 0; i < LIMBS; ++i) r.v[i] = a.v[i] << k;
+    return CarryParallel(r);
 }
 
 bool IsZero(Fe a)
