@@ -354,7 +354,8 @@ message it signs. `contrib/p2mr/gen_hybrid_secp256k1_vectors.py` writes it,
 deterministically, and the `p2mr_tests` unit test checks it against the consensus
 code. `src/test/data/p2mr_script_vectors.json` has every spend of
 `test/functional/feature_p2mr.py`, with the result under each set of rules (run
-the test with `TEST_DUMP_DIR` set to write it). The signers are in
+the test with `TEST_DUMP_DIR` set to write it, using Python 3.11 or later: an
+earlier Python skips the test before it writes the file). The signers are in
 `test/functional/test_framework/p2mr.py`.
 
 ## Choices this branch makes
