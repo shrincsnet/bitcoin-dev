@@ -10,7 +10,12 @@ The key types (see doc/p2mr-pqc.md):
 
 Everything is deterministic: running this again writes the same file.
 
-    contrib/p2mr/gen_hybrid_secp256k1_vectors.py > src/test/data/p2mr_hybrid_secp256k1_vectors.json
+    contrib/p2mr/gen_hybrid_secp256k1_vectors.py > /tmp/p2mr_hybrid_secp256k1_vectors.json
+    git diff --no-index src/test/data/p2mr_hybrid_secp256k1_vectors.json /tmp/p2mr_hybrid_secp256k1_vectors.json
+
+Write to a new file first: a redirection to the fixture empties it before the
+script starts. Copy the file over the fixture once the generator has succeeded
+and the differences are as expected.
 
 The p2mr_tests unit test checks every vector against the consensus code: the
 result of the spend, the signature message and each part of the signature.
