@@ -308,4 +308,39 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
 }
 
+BOOST_AUTO_TEST_CASE(leaf_script_length)
+{
+    // The size of a leaf script goes into its hash as a CompactSize: one byte up to 252, three bytes
+    // from 253, five bytes from 65536, little endian. The vectors have no script above 6006 bytes.
+    // Here the leaf hash and the root are fixed for the last and the first length of each form, and
+    // for 66051, where the four bytes after the marker differ (at 65536 three of them are zero, so
+    // their order cannot show). The script is 0x61 repeated, then OP_1, and the control block is
+    // 0xc3 and the hash of the leaf OP_1. The values were made apart from this code.
+    struct Case {
+        size_t length;
+        const char* leaf_hash;
+        const char* control;
+        const char* root;
+    };
+    static const Case cases[]{
+        {252, "6e610d0d5aeed8691becb869ece5540ce38df3d48242ca8516a15c7560d03665", "c37f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90", "c43020671e3326cceb847ce622bd4f6ca8faa9fa5dd29e4d8cd9a70d9bf5d9f7"}, // CompactSize fc
+        {253, "8739cecc5c432b53daad7b17071e26d057b06700babcb0a39e09b3ea70429154", "c37f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90", "512ad9a2c7b90debd753f644622d431fee7902dfc7f376f72a81f61b551b76df"}, // CompactSize fdfd00
+        {65535, "b2aaaa4107b32effcf6d7895bf146f43cf02b244a3fde96d1dc54f173157ec52", "c37f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90", "4b0c059a7f1691151943d0c50f092c9ebb33b73a4b59a3d8d4c496e28d76c04a"}, // CompactSize fdffff
+        {65536, "968052d77ee58f0c13169dd991772fe1adcf2b18b161865ae3ea5798f6163ce8", "c37f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90", "9e01e75f5eb2357436f9f52cc8ca36d7bbe59b9b4166fdb763e150a8a62f5058"}, // CompactSize fe00000100
+        {66051, "cdbd20aa5638d11f44ad2bd996259bd9c61b304e88c0fcf4a89d61e4a0cd4d8c", "c37f2e1235044710205aaec280e6d3075ca84a1b2f239bdcb3fe1db04234142f90", "0078b0ebe64361b1232757dbb9240caa01008fcd92a375e9e035f312df705f4a"}, // CompactSize fe03020100
+    };
+    const uint256 sibling{ComputeTapleafHash(P2MR_LEAF_PQC, std::vector<unsigned char>{OP_1})};
+    for (const Case& c : cases) {
+        const std::string comment{strprintf("script of %d bytes", c.length)};
+        std::vector<unsigned char> script(c.length - 1, 0x61);
+        script.push_back(OP_1);
+        const uint256 leaf_hash{ComputeTapleafHash(P2MR_LEAF_PQC, script)};
+        BOOST_CHECK_MESSAGE(HexStr(leaf_hash) == c.leaf_hash, comment);
+        std::vector<unsigned char> control{P2MR_LEAF_PQC | 1};
+        control.insert(control.end(), sibling.begin(), sibling.end());
+        BOOST_CHECK_MESSAGE(HexStr(control) == c.control, comment);
+        BOOST_CHECK_MESSAGE(HexStr(ComputeP2MRMerkleRoot(control, leaf_hash)) == c.root, comment);
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
