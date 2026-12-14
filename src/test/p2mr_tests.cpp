@@ -28,6 +28,7 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <numeric>
 #include <optional>
 #include <string>
 #include <vector>
@@ -229,6 +230,71 @@ BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
     cache.ComputeEntryP521(entry96_other, msg, sig, pubkey);
     BOOST_CHECK(entry32 != entry96);
     BOOST_CHECK(entry96 != entry96_other);
+}
+
+BOOST_AUTO_TEST_CASE(sighash_amount_lock_time_sequence)
+{
+    // The spent amount, the lock time and the sequence of every vector are the same, so their byte
+    // order is not tested there. Here each changes alone, to a value of distinct bytes, with the
+    // signature hash fixed (computed apart from this code). Without SIGHASH_ANYONECANPAY the amount
+    // and the sequence enter through a hash of all of them, with it they are written into the message.
+    struct Case {
+        uint8_t leaf_version;
+        uint8_t key_version;
+        uint8_t hash_type;
+        int64_t amount;
+        uint32_t lock_time;
+        uint32_t sequence;
+        const char* sighash;
+    };
+    static const Case cases[]{
+        {0xc2, 1, 0x01, 100000, 0U, 4294967293U, "9cb67752280550474e52a3705bf8d832efeba9ccd15c7c7c6cf95030454f793d"}, // base
+        {0xc2, 1, 0x01, 100001, 0U, 4294967293U, "07d89b6b23824eadd3d56bff67438f914279443b56bb550d16173dcdec9ce21f"}, // plus_one
+        {0xc2, 1, 0x01, 283686952306183, 0U, 4294967293U, "e0fa0aa3964b81ce76488d81123841fe1b4fee7c7acf7d6cc8c6cc60e1609adf"}, // amount
+        {0xc2, 1, 0x01, 100000, 16909060U, 4294967293U, "4cea2ee037d42f2a54bb27bba452516a5adfc2fc2a41e0c1c9e202bdcdba1bfb"}, // lock
+        {0xc2, 1, 0x01, 100000, 0U, 2309737967U, "6aee1d81f6ead54ec328821be06371f0d866fb06c7a1f4ef38b3acad9977f715"}, // sequence
+        {0xc2, 1, 0x81, 100000, 0U, 4294967293U, "67c150fc0a1f8e10e97e46e8ba0ac29d6e464abe2a9a2bf497a6fc1a841e6908"}, // base
+        {0xc2, 1, 0x81, 100001, 0U, 4294967293U, "0bdf501a88feccab46491b8328b03c2dd6af3ac2e25141fb99ff0c2c08de9de0"}, // plus_one
+        {0xc2, 1, 0x81, 283686952306183, 0U, 4294967293U, "cbf7067284a5e2040dbf04be48454eb84d05e2ee9964fcff7da36b6cb488be2e"}, // amount
+        {0xc2, 1, 0x81, 100000, 16909060U, 4294967293U, "627eb58540383973b43b952754be601e40f44cc7d602f1811324288c4550de98"}, // lock
+        {0xc2, 1, 0x81, 100000, 0U, 2309737967U, "cc5d576dc167f3df59a669df1da08d710c67e599d66ba693c4e4241f2a8be415"}, // sequence
+        {0xc4, 0, 0x01, 100000, 0U, 4294967293U, "627f8488bfba6573c5bd2eba50cd8219e27d1f540080bcc3fc7e380d09580459"}, // base
+        {0xc4, 0, 0x01, 100001, 0U, 4294967293U, "50432c6c21973d8b9fa732dce37a9f172dfa807579bb5bf7fc2d976eb4e24adc"}, // plus_one
+        {0xc4, 0, 0x01, 283686952306183, 0U, 4294967293U, "b967f13c1dc4b938f9195fd3a69e9c94c51a5d708593fd809f9308ed8c9f25ae"}, // amount
+        {0xc4, 0, 0x01, 100000, 16909060U, 4294967293U, "b058651710d0ad224cd6b67a90e2f4be0cf04e1a3336080af728ada187a8cc5f"}, // lock
+        {0xc4, 0, 0x01, 100000, 0U, 2309737967U, "8f831d63aa37e74b3b1dd9c729c73aa9050061885835ad560ef0bd438d0413b9"}, // sequence
+        {0xc4, 0, 0x81, 100000, 0U, 4294967293U, "aa40b1e6ecac9bce2bacf1e267ce82d79f564c7b2554ca33f788e839f783cfa6"}, // base
+        {0xc4, 0, 0x81, 100001, 0U, 4294967293U, "43f8c518c25a2e70c2df036d33144b1f85716334f8c6581c36c090759165fdb7"}, // plus_one
+        {0xc4, 0, 0x81, 283686952306183, 0U, 4294967293U, "83bc9f794efc1611ca708a07996eb435b5749182b3589ad16747dd1d5f6658ed"}, // amount
+        {0xc4, 0, 0x81, 100000, 16909060U, 4294967293U, "58d84566c75503b1036633d27b515ecda86f2077796b45736d3dfdbba8fcf09c"}, // lock
+        {0xc4, 0, 0x81, 100000, 0U, 2309737967U, "eae4f20d49799d3d1d38cc985e98e8773a27c9a25af458c26f2eb7c51f9ed381"}, // sequence
+    };
+    for (const Case& c : cases) {
+        const std::string comment{strprintf("leaf version %02x, hash type %02x, amount %d, lock time %u, sequence %u", c.leaf_version, c.hash_type, c.amount, c.lock_time, c.sequence)};
+        CMutableTransaction mtx;
+        mtx.version = 2;
+        std::vector<unsigned char> outpoint(36);
+        std::iota(outpoint.begin(), outpoint.end(), 0);
+        SpanReader{outpoint} >> mtx.vin.emplace_back().prevout;
+        mtx.vin[0].nSequence = c.sequence;
+        mtx.vout.emplace_back(80000, CScript{} << OP_1);
+        mtx.nLockTime = c.lock_time;
+        const CTransaction tx{mtx};
+        const uint256 leaf_hash{ComputeTapleafHash(c.leaf_version, std::vector<unsigned char>{OP_1})};
+        const CTxOut prevout{c.amount, CScript{} << OP_2 << std::vector<unsigned char>{leaf_hash.begin(), leaf_hash.end()}};
+        ScriptExecutionData execdata;
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        execdata.m_tapleaf_hash_init = true;
+        execdata.m_tapleaf_hash = leaf_hash;
+        execdata.m_codeseparator_pos_init = true;
+        execdata.m_codeseparator_pos = 0xFFFFFFFF;
+        PrecomputedTransactionData txdata;
+        txdata.Init(tx, std::vector<CTxOut>{prevout}, /*force=*/true);
+        uint256 sighash;
+        BOOST_REQUIRE_MESSAGE(SignatureHashSchnorr(sighash, execdata, tx, 0, c.hash_type, c.leaf_version == P2MR_LEAF_ECC ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, c.key_version), comment);
+        BOOST_CHECK_MESSAGE(HexStr(sighash) == c.sighash, comment);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(address)
