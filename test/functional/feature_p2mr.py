@@ -598,6 +598,12 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(self.nodes[2].getp2mrtripwireinfo()["tripped"], False)
         # Two inputs are spent, two outputs and the block's coinbase are made, and the marker is added.
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
+        # getblockstats counts the marker as well, which is no output of the block's transactions:
+        # one more entry, of 10 bytes and 40 bytes of overhead. The unspendable witness commitment of the
+        # coinbase, of 87 bytes with the overhead, is in utxo_size_inc and not in the actual figure.
+        stats = node.getblockstats(trip_height, ["utxo_increase_actual", "utxo_size_inc", "utxo_size_inc_actual"])
+        assert_equal(stats["utxo_increase_actual"], 2)
+        assert_equal(stats["utxo_size_inc_actual"], stats["utxo_size_inc"] - 87 + 50)
 
         self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
         assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])

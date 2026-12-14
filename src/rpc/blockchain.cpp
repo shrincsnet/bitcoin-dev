@@ -2236,6 +2236,18 @@ static RPCMethod getblockstats()
         }
     }
 
+    if (loop_outputs) {
+        // The block that tripped the P2MR Tripwire also added the marker coin to the UTXO set, which
+        // is not an output of any of its transactions.
+        LOCK(cs_main);
+        Chainstate& chainstate{chainman.ActiveChainstate()};
+        const Coin& marker{chainstate.CoinsTip().AccessCoin(GetP2MRTripwireMarker())};
+        if (!marker.IsSpent() && chainstate.m_chain.Contains(pindex) && marker.nHeight == static_cast<uint32_t>(pindex.nHeight)) {
+            ++utxos;
+            utxo_size_inc_actual += GetSerializeSize(marker.out) + PER_UTXO_OVERHEAD;
+        }
+    }
+
     CAmount feerate_percentiles[NUM_GETBLOCKSTATS_PERCENTILES] = { 0 };
     CalculatePercentilesByWeight(feerate_percentiles, feerate_array, total_weight);
 
