@@ -81,12 +81,12 @@ constexpr Element ParseHex(std::string_view hex)
     // Hexadecimal strings in this file have exactly 2 * ELEMENT_SIZE digits.
     if (hex.size() != 2 * ELEMENT_SIZE) throw "bad constant";
     auto digit = [](char c) -> unsigned char {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= '0' && c <= '9') return static_cast<unsigned char>(c - '0');
+        if (c >= 'a' && c <= 'f') return static_cast<unsigned char>(c - 'a' + 10);
         throw "bad constant";
     };
     for (size_t i = 0; i < ELEMENT_SIZE; ++i) {
-        out[i] = (digit(hex[2 * i]) << 4) | digit(hex[2 * i + 1]);
+        out[i] = static_cast<unsigned char>((digit(hex[2 * i]) << 4) | digit(hex[2 * i + 1]));
     }
     return out;
 }
@@ -344,7 +344,7 @@ Element FeToBytes(Fe a)
     Element out{};
     for (unsigned i = 0; i < BITS; ++i) {
         if ((a.v[i / LIMB_BITS] >> (i % LIMB_BITS)) & 1) {
-            out[ELEMENT_SIZE - 1 - i / 8] |= 1 << (i % 8);
+            out[ELEMENT_SIZE - 1 - i / 8] |= static_cast<unsigned char>(1 << (i % 8));
         }
     }
     return out;
