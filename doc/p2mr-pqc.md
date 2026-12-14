@@ -386,6 +386,17 @@ not define type `0x02`, which that draft's companion document gives to BIP 340
 over secp256k1: here the types are bitmasks of schemes, and secp256k1 alone is
 not offered.
 
+Two execution rules also differ from that draft, and a script or an interpreter
+ported from one to the other changes validity:
+
+- A key of a known type with the wrong size fails the script here even when its
+  signature is empty. The draft checks for an empty signature first, so it
+  accepts the check and continues.
+- A non-empty signature under an unknown key type costs 50 units of validation
+  weight here, like any other signature check. The draft charges nothing for a
+  reserved flag, so a script with several such checks can pass there and fail
+  here with "Too much signature validation relative to witness weight".
+
 ## Limits
 
 - **Not reviewed.** The SHRINCS and P-521 verifiers are new code, checked against
