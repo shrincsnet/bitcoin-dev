@@ -56,8 +56,15 @@ def p2mr_construct(scripts):
     """Construct a P2MR output from a tree of scripts.
 
     scripts has the structure that taproot_construct takes, with
-    (name, script, leaf version) tuples as leaves."""
+    (name, script, leaf version) tuples as leaves. It raises ValueError for an
+    empty tree, which has no Merkle root to commit to, and for a leaf name that
+    is used twice, which would drop the spending data of the earlier leaf."""
     ret, h = taproot_tree_helper(scripts)
+    if len(h) != 32:
+        raise ValueError("a P2MR output commits to a Merkle root of 32 bytes, so the tree needs a leaf")
+    names = [leaf[0] for leaf in ret]
+    if len(set(names)) != len(names):
+        raise ValueError("duplicate leaf name in a P2MR tree")
     leaves = dict((name, P2MRLeafInfo(script, version, merklebranch, leaf)) for name, version, script, merklebranch, leaf in ret)
     return P2MRInfo(CScript([OP_2, h]), leaves, h)
 

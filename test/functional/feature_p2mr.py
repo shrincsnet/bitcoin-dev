@@ -537,6 +537,19 @@ class P2MRTest(BitcoinTestFramework):
             with open(os.path.join(dump_dir, "p2mr_script_vectors.json"), "w") as f:
                 json.dump(vectors, f, indent=0)
 
+    def test_construct_guards(self):
+        self.log.info("p2mr_construct refuses an empty tree and duplicate leaf names")
+        script = CScript([OP_TRUE])
+        for scripts in ([], [("a", script, LEAF_VERSION_PQC), ("a", script, LEAF_VERSION_PQC)]):
+            try:
+                p2mr_construct(scripts)
+            except ValueError:
+                continue
+            raise AssertionError(f"p2mr_construct accepted {scripts!r}")
+        info = p2mr_construct([("a", script, LEAF_VERSION_PQC), ("b", script, LEAF_VERSION_PQC)])
+        assert_equal(len(info.merkle_root), 32)
+        assert_equal(sorted(info.leaves), ["a", "b"])
+
     def test_depth_zero(self):
         node = self.nodes[0]
         self.log.info("Anyone can spend a tree of a single leaf, in a block only")
@@ -671,6 +684,7 @@ class P2MRTest(BitcoinTestFramework):
         assert "P2MR" in node.getdeploymentinfo()["script_flags"]
 
         self.test_cases()
+        self.test_construct_guards()
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
