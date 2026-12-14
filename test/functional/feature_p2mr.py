@@ -25,6 +25,7 @@ from test_framework.messages import (
     CTxIn,
     CTxInWitness,
     CTxOut,
+    from_hex,
 )
 from test_framework.p2mr import (
     ECC_KEY_VERSION_HYBRID_SECP256K1,
@@ -537,6 +538,22 @@ class P2MRTest(BitcoinTestFramework):
             with open(os.path.join(dump_dir, "p2mr_script_vectors.json"), "w") as f:
                 json.dump(vectors, f, indent=0)
 
+    def test_combinerawtransaction(self):
+        node = self.nodes[0]
+        self.log.info("combinerawtransaction keeps the witness of a P2MR input")
+        (outpoint, spent), = self.fund([self.tree.scriptPubKey])
+        self.confirm()
+        tx = self.spend(outpoint, spent, self.tree.leaves["pqc_drop"], Case("drop", "pqc_drop", lambda s: [b""]))
+        tx_hex = tx.serialize().hex()
+        assert_equal(node.testmempoolaccept([tx_hex])[0]["allowed"], True)
+        stripped = from_hex(CTransaction(), tx_hex)
+        stripped.wit.vtxinwit = []
+        stripped_hex = stripped.serialize().hex()
+        assert_equal(node.combinerawtransaction([tx_hex, tx_hex]), tx_hex)
+        assert_equal(node.combinerawtransaction([stripped_hex, tx_hex]), tx_hex)
+        assert_equal(node.combinerawtransaction([tx_hex, stripped_hex]), tx_hex)
+        assert_equal(node.combinerawtransaction([stripped_hex, stripped_hex]), stripped_hex)
+
     def test_depth_zero(self):
         node = self.nodes[0]
         self.log.info("Anyone can spend a tree of a single leaf, in a block only")
@@ -671,6 +688,7 @@ class P2MRTest(BitcoinTestFramework):
         assert "P2MR" in node.getdeploymentinfo()["script_flags"]
 
         self.test_cases()
+        self.test_combinerawtransaction()
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()

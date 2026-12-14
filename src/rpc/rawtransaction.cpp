@@ -708,6 +708,19 @@ static RPCMethod combinerawtransaction()
         ProduceSignature(DUMMY_SIGNING_PROVIDER, MutableTransactionSignatureCreator(mergedTx, i, coin.out.nValue, {.sighash_type = SIGHASH_ALL}), coin.out.scriptPubKey, sigdata);
 
         UpdateInput(txin, sigdata);
+
+        // A P2MR input is neither verified (DataFromTransaction uses neither the spent outputs
+        // nor the P2MR flags) nor solved, so the merge has no witness for it. Keep the one a
+        // variant carries instead of clearing it.
+        std::vector<std::vector<unsigned char>> solutions;
+        if (txin.scriptWitness.IsNull() && Solver(coin.out.scriptPubKey, solutions) == TxoutType::WITNESS_V2_P2MR) {
+            for (const CMutableTransaction& txv : txVariants) {
+                if (txv.vin.size() > i && !txv.vin[i].scriptWitness.IsNull()) {
+                    txin.scriptWitness = txv.vin[i].scriptWitness;
+                    break;
+                }
+            }
+        }
     }
 
     return EncodeHexTx(CTransaction(mergedTx));
