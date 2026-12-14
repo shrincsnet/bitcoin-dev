@@ -2650,12 +2650,6 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
         }
         UpdateCoins(tx, view, i == 0 ? undoDummy : blockundo.vtxundo.back(), pindex->nHeight);
     }
-    if (trips_tripwire && state.IsValid()) {
-        view.AddCoin(GetP2MRTripwireMarker(), Coin{CTxOut{0, CScript{} << OP_FALSE}, pindex->nHeight, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
-        if (!fJustCheck) {
-            LogInfo("The P2MR Tripwire is tripped by block %s at height %d: the ECC leaf version of P2MR is disabled in later blocks", block_hash.ToString(), pindex->nHeight);
-        }
-    }
     const auto time_3{SteadyClock::now()};
     m_chainman.time_connect += time_3 - time_2;
     LogDebug(BCLog::BENCH, "      - Connect %u transactions: %.2fms (%.3fms/tx, %.3fms/txin) [%.2fs (%.2fms/blk)]\n", (unsigned)block.vtx.size(),
@@ -2705,6 +2699,12 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (!pindex->IsValid(BLOCK_VALID_SCRIPTS)) {
         pindex->RaiseValidity(BLOCK_VALID_SCRIPTS);
         m_blockman.m_dirty_blockindex.insert(pindex);
+    }
+
+    // The block is valid and its undo data is written: only now does it trip the P2MR Tripwire.
+    if (trips_tripwire) {
+        view.AddCoin(GetP2MRTripwireMarker(), Coin{CTxOut{0, CScript{} << OP_FALSE}, pindex->nHeight, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
+        LogInfo("The P2MR Tripwire is tripped by block %s at height %d: the ECC leaf version of P2MR is disabled in later blocks", block_hash.ToString(), pindex->nHeight);
     }
 
     // add this block to the view's block chain

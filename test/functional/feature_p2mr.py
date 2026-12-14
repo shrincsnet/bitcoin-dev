@@ -18,6 +18,11 @@ import json
 import os
 import sys
 
+from test_framework.blocktools import (
+    add_witness_commitment,
+    create_block,
+    create_coinbase,
+)
 from test_framework.crypto import p521
 from test_framework.messages import (
     COutPoint,
@@ -589,6 +594,14 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
         utxos_before = node.gettxoutsetinfo()["txouts"]
+        self.log.info("A block that spends a Tripwire output and then fails does not trip it or say so")
+        overpaid = create_block(int(node.getbestblockhash(), 16), create_coinbase(node.getblockcount() + 1, nValue=51), ntime=node.getblock(node.getbestblockhash())["time"] + 1, txlist=[trip])
+        add_witness_commitment(overpaid)
+        overpaid.solve()
+        with node.assert_debug_log(["bad-cb-amount"], unexpected_msgs=["The P2MR Tripwire is tripped"]):
+            assert_equal(node.submitblock(overpaid.serialize().hex()), "bad-cb-amount")
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
+        assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
         self.mine([in_block, trip])
         trip_height = node.getblockcount()
         trip_hash = node.getbestblockhash()
