@@ -184,9 +184,17 @@ the curve, `G` its generator, and numbers are 66 bytes, big-endian.
   reduction is needed, as `n > 2^512`. Let `R = s*G - e*P`. Fail if `R` is the
   point at infinity, has an odd Y coordinate, or `x(R) != r`.
 
-Signing is not part of the consensus rules. The reference signer,
-`test/functional/test_framework/crypto/p521.py`, derives the nonce from 1024 bits
-of hash output so that its bias modulo the 521-bit order is negligible.
+Signing is not part of the consensus rules, and the verifier cannot tell how a
+nonce was made. A signer must not carry BIP 340 over literally: one SHA-512
+output is below `2^512`, so `k' = int(hash) mod n` has its top nine bits zero,
+the signatures verify, and each leaks about eight bits of the nonce, enough to
+recover the secret key from some hundred signatures. A signer must reduce at
+least 649 bits of hash output modulo `n`, and must mix the 66-byte secret key
+with the auxiliary data by `t = hash_"P521Schnorr/aux"(bytes(d) || aux)`, as
+SHA-512 output is not 66 bytes long. The reference signer,
+`test/functional/test_framework/crypto/p521.py`, hashes `hash_"P521Schnorr/nonce"(i || t
+|| bytes(P) || m)` for the byte `i = 0, 1` and reduces the 1024 bits of the two
+outputs, so that the bias is negligible.
 
 ## The Tripwire
 
@@ -363,7 +371,7 @@ The design post does not settle these. The code picks one answer for each.
 
 | Question | Here |
 |---|---|
-| P-521 signature scheme | Schnorr, BIP 340 carried over, with SHA-512 tagged hashes |
+| P-521 signature scheme | Schnorr, BIP 340 carried over, with SHA-512 tagged hashes and 1024-bit wide-reduced nonces |
 | Leaf version numbers | `0xc2` for PQC, `0xc4` for ECC |
 | How a PQC key says what it is | first byte, a bitmask: `0x01` SHRINCS, `0x03` SHRINCS+P-521, `0x07` SHRINCS+P-521+secp256k1 |
 | Hybrid signature | sequential combiner: weakest first, each part signs the message and the signatures before it |
