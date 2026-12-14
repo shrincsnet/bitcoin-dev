@@ -1716,6 +1716,9 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         ext_flag = 1;
         // key_version is the type of the public key, its first byte. The leaf version,
         // which tells these scripts from BIP 342 ones, is part of the tapleaf hash.
+        // The default of 0 is not the type of any key, so a caller that does not pass it
+        // would sign what no spend can satisfy.
+        assert(key_version == P2MR_PQC_KEY_SHRINCS || key_version == P2MR_PQC_KEY_HYBRID || key_version == P2MR_PQC_KEY_HYBRID_SECP256K1);
         break;
     case SigVersion::P2MR_ECC:
         ext_flag = 1;
@@ -1742,6 +1745,8 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
     const uint8_t output_type = (hash_type == SIGHASH_DEFAULT) ? SIGHASH_ALL : (hash_type & SIGHASH_OUTPUT_MASK); // Default (no sighash byte) is equivalent to SIGHASH_ALL
     const uint8_t input_type = hash_type & SIGHASH_INPUT_MASK;
     if (!(hash_type <= 0x03 || (hash_type >= 0x81 && hash_type <= 0x83))) return false;
+    // Signatures of PQC leaves always carry an explicit hash type: SIGHASH_DEFAULT is not valid there.
+    if (sigversion == SigVersion::P2MR_PQC && hash_type == SIGHASH_DEFAULT) return false;
     ss << hash_type;
 
     // Transaction level data
