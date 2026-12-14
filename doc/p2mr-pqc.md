@@ -405,7 +405,9 @@ not offered.
   to a portable 128-bit type and is slower still.
 - Once the Tripwire is tripped, `gettxoutsetinfo` counts its marker coin, and the
   coinstats index, which does not, disagrees with it by that one coin.
-- The fuzz targets and benchmarks do not cover the new code.
+- Only the SHRINCS verifier has fuzz targets (`shrincs_verify`,
+  `shrincs_verify_stateful`). The P-521 verifier and the P2MR script rules have
+  none, and no benchmark covers the new code.
 
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
 [hashcover]: https://hashcover.org/
