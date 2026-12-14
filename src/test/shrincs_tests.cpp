@@ -47,6 +47,19 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             bad[pos] ^= 1 << (pos % 8);
             BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, bad, ctx, pubkey), vec["comment"].get_str() << ", signature byte " << pos);
         }
+        // The loop above flips one fixed bit of the indicator byte. Try every
+        // single-bit flip of it, and a few distant values, as well.
+        for (int bit = 0; bit < 8; ++bit) {
+            auto bad{sig};
+            bad[0] ^= 1 << bit;
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, bad, ctx, pubkey), vec["comment"].get_str() << ", indicator bit " << bit);
+        }
+        for (const uint8_t indicator : {0, 191, 254, 255}) {
+            if (indicator == sig[0]) continue;
+            auto bad{sig};
+            bad[0] = indicator;
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, bad, ctx, pubkey), vec["comment"].get_str() << ", indicator " << int{indicator});
+        }
         for (size_t pos = 0; pos < pubkey.size(); ++pos) {
             auto bad{pubkey};
             bad[pos] ^= 0x80;
