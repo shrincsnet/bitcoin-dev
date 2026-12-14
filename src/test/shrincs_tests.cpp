@@ -108,4 +108,30 @@ BOOST_AUTO_TEST_CASE(malformed_input)
     BOOST_CHECK(!shrincs::Verify(msg, std::vector<unsigned char>(548), std::vector<unsigned char>(256), pubkey));
 }
 
+// Every bit of a context of the largest size changes the verdict (FND-017358 of shrincs.review):
+// the verifier hashes all 255 bytes of it, so no bit is dropped or fixed. This traces all
+// 8 * CONTEXT_SIZE_MAX = 2,040 bits of each vector with such a context. A valid signature does
+// not verify after one bit of the context is flipped.
+BOOST_AUTO_TEST_CASE(context_all_bits)
+{
+    const UniValue vectors{read_json(json_tests::shrincs_vectors)};
+    size_t full{0};
+    for (const UniValue& vec : vectors.getValues()) {
+        if (!vec["valid"].get_bool()) continue;
+        const auto ctx{ParseHex(vec["ctx"].get_str())};
+        if (ctx.size() != shrincs::CONTEXT_SIZE_MAX) continue;
+        const auto pubkey{ParseHex(vec["pubkey"].get_str())};
+        const auto msg{ParseHex(vec["msg"].get_str())};
+        const auto sig{ParseHex(vec["sig"].get_str())};
+        BOOST_REQUIRE(shrincs::Verify(msg, sig, ctx, pubkey));
+        ++full;
+        for (size_t bit = 0; bit < 8 * ctx.size(); ++bit) {
+            auto flipped{ctx};
+            flipped[bit / 8] ^= 1 << (bit % 8);
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, sig, flipped, pubkey), vec["comment"].get_str() << ", context bit " << bit);
+        }
+    }
+    BOOST_CHECK_GE(full, 1U);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
