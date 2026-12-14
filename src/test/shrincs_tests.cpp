@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <crypto/sha256.h>
 #include <crypto/shrincs.h>
 
 #include <test/data/shrincs_vectors.json.h>
@@ -24,7 +25,7 @@ BOOST_FIXTURE_TEST_SUITE(shrincs_tests, BasicTestingSetup)
 BOOST_AUTO_TEST_CASE(reference_vectors)
 {
     const UniValue vectors{read_json(json_tests::shrincs_vectors)};
-    size_t valid{0}, stateless{0};
+    size_t valid{0}, stateless{0}, hashed_message{0}, hashed_stateless{0};
     for (const UniValue& vec : vectors.getValues()) {
         const auto pubkey{ParseHex(vec["pubkey"].get_str())};
         const auto msg{ParseHex(vec["msg"].get_str())};
@@ -63,6 +64,15 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
         auto other_msg{msg};
         other_msg.push_back(0);
         BOOST_CHECK(!shrincs::Verify(other_msg, sig, ctx, pubkey));
+        // A message and its SHA-256 hash are different messages, even though
+        // both have 32 bytes when an application signs a digest.
+        std::vector<unsigned char> hashed(CSHA256::OUTPUT_SIZE);
+        CSHA256().Write(msg.data(), msg.size()).Finalize(hashed.data());
+        BOOST_CHECK_MESSAGE(!shrincs::Verify(hashed, sig, ctx, pubkey), vec["comment"].get_str() << ", hashed message");
+        if (msg.size() == CSHA256::OUTPUT_SIZE) {
+            ++hashed_message;
+            hashed_stateless += sig.size() == shrincs::STATELESS_SIGNATURE_SIZE;
+        }
         auto other_ctx{ctx};
         if (other_ctx.size() < shrincs::CONTEXT_SIZE_MAX) {
             other_ctx.push_back(0);
@@ -74,6 +84,9 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
     }
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(stateless, 2U);
+    // Both signing paths are tried with a 32-byte message.
+    BOOST_CHECK_GE(hashed_message, hashed_stateless + 1);
+    BOOST_CHECK_GE(hashed_stateless, 1U);
 }
 
 // Sizes from the reference implementation (shrincs-bip 5a6878a), on both sides of
