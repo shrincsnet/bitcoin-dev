@@ -10,6 +10,7 @@ WARNING: the signers here are slow, deterministic and keep no durable signing
 state. Do not use them for anything but tests."""
 from collections import namedtuple
 import hashlib
+import unittest
 
 from .crypto import p521, shrincs
 from .key import (
@@ -17,10 +18,20 @@ from .key import (
     compute_xonly_pubkey as secp256k1_xonly_pubkey,
     sign_schnorr as secp256k1_sign_schnorr,
 )
+from .messages import (
+    CTransaction,
+    CTxIn,
+    CTxOut,
+)
 from .script import (
     CScript,
     OP_2,
     OP_CHECKSIG,
+    SIGHASH_ALL,
+    SIGHASH_ANYONECANPAY,
+    SIGHASH_DEFAULT,
+    SIGHASH_NONE,
+    SIGHASH_SINGLE,
     TaprootSignatureHash,
     taproot_tree_helper,
 )
@@ -41,6 +52,11 @@ ECC_KEY_SIZE = 66
 ECC_KEY_HYBRID_SECP256K1_SIZE = 66 + 32
 
 SECP256K1_SIGNATURE_SIZE = 64
+
+# The hash types of BIP 341: SIGHASH_DEFAULT, and ALL, NONE and SINGLE with or without ANYONECANPAY.
+VALID_HASH_TYPES = (SIGHASH_DEFAULT, SIGHASH_ALL, SIGHASH_NONE, SIGHASH_SINGLE,
+                    SIGHASH_ALL | SIGHASH_ANYONECANPAY, SIGHASH_NONE | SIGHASH_ANYONECANPAY,
+                    SIGHASH_SINGLE | SIGHASH_ANYONECANPAY)
 
 MAX_PQC_SCRIPT_ELEMENT_SIZE = 6000
 
@@ -69,7 +85,19 @@ def p2mr_control_block(leaf):
 
 def p2mr_sighash(tx, spent_utxos, hash_type, input_index, leaf, *, key_version=0, **kwargs):
     """The signature message of a spend through a leaf: that of BIP 342, where
-    key_version is the type of the public key in the PQC leaf version."""
+    key_version is the type of the public key in the PQC leaf version.
+
+    Raises ValueError for what no node accepts: a hash type that BIP 341 does not
+    define, an input that the transaction does not have, and SIGHASH_SINGLE of an
+    input without an output at its index. A signature over the zeros that
+    TaprootSignatureMsg would hash instead is invalid, and signing it would
+    waste a stateful SHRINCS counter."""
+    if hash_type not in VALID_HASH_TYPES:
+        raise ValueError(f"undefined hash type {hash_type:#x}")
+    if not 0 <= input_index < len(tx.vin):
+        raise ValueError(f"input {input_index} of {len(tx.vin)}")
+    if hash_type & 3 == SIGHASH_SINGLE and input_index >= len(tx.vout):
+        raise ValueError(f"SIGHASH_SINGLE of input {input_index} with {len(tx.vout)} outputs")
     kwargs.setdefault("codeseparator_pos", 0xffffffff)
     return TaprootSignatureHash(tx, spent_utxos, hash_type, input_index, scriptpath=True, leaf_script=leaf.script, leaf_ver=leaf.version, key_version=key_version, **kwargs)
 
@@ -181,3 +209,27 @@ def p2mr_tripwire_script(p521_pubkey):
     script = CScript([p521_pubkey, OP_CHECKSIG])
     info = p2mr_construct([("a", script, LEAF_VERSION_ECC), ("b", script, LEAF_VERSION_ECC)])
     return info.scriptPubKey, info.leaves["a"]
+
+
+class TestFrameworkP2MR(unittest.TestCase):
+    def test_sighash_rejects_what_no_node_accepts(self):
+        leaf = P2MRLeafInfo(CScript([OP_2]), LEAF_VERSION_PQC, b"", b"")
+        tx = CTransaction()
+        tx.vin = [CTxIn(), CTxIn()]
+        tx.vout = [CTxOut(1, b"")]
+        spent = [CTxOut(2, bytes(34))] * 2
+        for hash_type in (0, 1, 2, 3, 0x81, 0x82, 0x83):
+            self.assertEqual(len(p2mr_sighash(tx, spent, hash_type, 0, leaf)), 32)
+        # An input without an output at its index is fine unless the hash type is SIGHASH_SINGLE.
+        self.assertEqual(len(p2mr_sighash(tx, spent, SIGHASH_ALL, 1, leaf)), 32)
+        self.assertEqual(len(p2mr_sighash(tx, spent, SIGHASH_NONE | SIGHASH_ANYONECANPAY, 1, leaf)), 32)
+        for hash_type in (SIGHASH_SINGLE, SIGHASH_SINGLE | SIGHASH_ANYONECANPAY):
+            with self.assertRaises(ValueError):
+                p2mr_sighash(tx, spent, hash_type, 1, leaf)
+        for hash_type in (4, 0x04, 0x80, 0x84, 0xff, -1):
+            with self.assertRaises(ValueError):
+                p2mr_sighash(tx, spent, hash_type, 0, leaf)
+        for input_index in (2, -1):
+            with self.assertRaises(ValueError):
+                p2mr_sighash(tx, spent, SIGHASH_ALL, input_index, leaf)
+
