@@ -42,7 +42,9 @@ private:
     //! Entries are SHA256(nonce || 'E' or 'S' || 31 zero bytes || signature hash || public key || signature):
     CSHA256 m_salted_hasher_ecdsa;
     CSHA256 m_salted_hasher_schnorr;
-    //! Likewise with 'Q' for SHRINCS, and 'P' for Schnorr over P-521.
+    //! With 'Q' for SHRINCS, and 'P' for Schnorr over P-521, entries are
+    //! SHA256(nonce || 'Q' or 'P' || 31 zero bytes || public key || LE64(message size) || message || signature).
+    //! The public key has a fixed size (48 bytes for SHRINCS, 66 for P-521), and the message does not.
     CSHA256 m_salted_hasher_shrincs;
     CSHA256 m_salted_hasher_p521;
     //! And 'H' for SHRINCS signatures of OP_CHECKSHRINCS* in tapscript.
