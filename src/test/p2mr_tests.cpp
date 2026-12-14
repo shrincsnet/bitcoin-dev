@@ -15,6 +15,7 @@
 #include <script/interpreter.h>
 #include <script/p2mr.h>
 #include <script/script_error.h>
+#include <script/sign.h>
 #include <script/sigcache.h>
 #include <script/solver.h>
 #include <streams.h>
@@ -306,6 +307,79 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
     stack = {{P2MR_LEAF_ECC | 1}};
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
+}
+
+/** DUMMY_CHECKER accepts every non-empty signature, of the leaf versions of P2MR too. */
+BOOST_AUTO_TEST_CASE(dummy_checker_p2mr)
+{
+    const std::vector<unsigned char> sig(64, 0x01);
+    const script_verify_flags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR};
+    for (const SigVersion sigversion : {SigVersion::P2MR_PQC, SigVersion::P2MR_ECC}) {
+        // A known public key of the leaf version: a SHRINCS key, or a P-521 key.
+        std::vector<unsigned char> pubkey(sigversion == SigVersion::P2MR_PQC ? P2MR_PQC_KEY_SHRINCS_SIZE : P2MR_ECC_KEY_SIZE, 0x02);
+        if (sigversion == SigVersion::P2MR_PQC) pubkey[0] = P2MR_PQC_KEY_SHRINCS;
+
+        ScriptExecutionData execdata;
+        ScriptError err{SCRIPT_ERR_OK};
+        BOOST_CHECK(DUMMY_CHECKER.CheckP2MRSignature(sig, pubkey, sigversion, execdata, &err));
+        BOOST_CHECK(!DUMMY_CHECKER.CheckP2MRSignature({}, pubkey, sigversion, execdata, &err));
+
+        // The script <pubkey> OP_CHECKSIG with the signature on the stack passes.
+        std::vector<std::vector<unsigned char>> stack{sig};
+        execdata.m_validation_weight_left = 1000;
+        execdata.m_validation_weight_left_init = true;
+        err = SCRIPT_ERR_UNKNOWN_ERROR;
+        BOOST_CHECK(EvalScript(stack, CScript{} << pubkey << OP_CHECKSIG, flags, DUMMY_CHECKER, sigversion, execdata, &err));
+        BOOST_CHECK_EQUAL(ScriptErrorString(err), ScriptErrorString(SCRIPT_ERR_OK));
+        BOOST_REQUIRE_EQUAL(stack.size(), 1U);
+        BOOST_CHECK(!stack.back().empty() && stack.back()[0] == 1);
+    }
+}
+
+/** The signature message of a PQC leaf has an explicit hash type: SIGHASH_DEFAULT is not valid. */
+BOOST_AUTO_TEST_CASE(sighash_pqc_hash_type)
+{
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vin[0].scriptWitness.stack = {{0x01}};
+    mtx.vout.emplace_back(0, CScript{} << OP_TRUE);
+    const CTransaction tx{mtx};
+    CTxOut prevout{1000, CScript{} << OP_2 << std::vector<unsigned char>(32, 0x01)};
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{prevout});
+    ScriptExecutionData execdata;
+    execdata.m_annex_init = true;
+    execdata.m_annex_present = false;
+    execdata.m_tapleaf_hash_init = true;
+    execdata.m_tapleaf_hash = uint256::ONE;
+    execdata.m_codeseparator_pos_init = true;
+    execdata.m_codeseparator_pos = 0xFFFFFFFF;
+    uint256 sighash;
+    for (const uint8_t key_version : {P2MR_PQC_KEY_SHRINCS, P2MR_PQC_KEY_HYBRID, P2MR_PQC_KEY_HYBRID_SECP256K1}) {
+        BOOST_CHECK(!SignatureHashSchnorr(sighash, execdata, tx, 0, SIGHASH_DEFAULT, SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
+        for (const uint8_t hash_type : {uint8_t{SIGHASH_ALL}, uint8_t{SIGHASH_NONE}, uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_ALL | SIGHASH_ANYONECANPAY}}) {
+            BOOST_CHECK(SignatureHashSchnorr(sighash, execdata, tx, 0, hash_type, SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, key_version));
+        }
+    }
+    // The ECC leaf version keeps SIGHASH_DEFAULT.
+    BOOST_CHECK(SignatureHashSchnorr(sighash, execdata, tx, 0, SIGHASH_DEFAULT, SigVersion::P2MR_ECC, txdata, MissingDataBehavior::ASSERT_FAIL));
+}
+
+/** Every script verification flag is accounted for in policy: it is a standard flag, one of the
+ *  P2MR consensus flags that the mempool takes from the block flags, or one of HashCover's, which
+ *  it adds once the deployment is active for the next block. A consensus flag in none of the three
+ *  would be enforced in blocks and skipped in the mempool. */
+BOOST_AUTO_TEST_CASE(policy_flag_mask_is_complete)
+{
+    for (uint8_t bit{0}; bit < static_cast<uint8_t>(SCRIPT_VERIFY_END_MARKER); ++bit) {
+        const script_verify_flags flag{static_cast<script_verify_flag_name>(bit)};
+        // SIGPUSHONLY is no rule of blocks or of the mempool.
+        if (flag == SCRIPT_VERIFY_SIGPUSHONLY) continue;
+        const int groups{int{!!(flag & STANDARD_SCRIPT_VERIFY_FLAGS)} + int{!!(flag & P2MR_SCRIPT_VERIFY_FLAGS)} + int{!!(flag & HASHCOVER_SCRIPT_VERIFY_FLAGS)}};
+        BOOST_CHECK_MESSAGE(groups == 1, "script verification flag " << int{bit} << " is in " << groups << " of the standard, P2MR and HashCover flags: add it to one in policy/policy.h");
+    }
+    // The flags that the P2MR deployment and the Tripwire add to blocks.
+    BOOST_CHECK(P2MR_SCRIPT_VERIFY_FLAGS == (SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
