@@ -201,15 +201,25 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         BOOST_CHECK(XOnlyPubKey{secp256k1_pubkey}.VerifySchnorr(uint256{secp256k1_msg}, secp256k1_sig));
         BOOST_CHECK(p521::VerifySchnorr(p521_msg, p521_sig, p521_pubkey));
         if (!is_ecc) BOOST_CHECK(shrincs::Verify(shrincs_msg, shrincs_sig, {}, shrincs_pubkey));
-        // In the valid vectors, the messages follow the chained rule.
-        if (!error) {
-            std::vector<unsigned char> msg{sighash.begin(), sighash.end()};
-            BOOST_CHECK(secp256k1_msg == msg);
-            msg.insert(msg.end(), secp256k1_sig.begin(), secp256k1_sig.end());
-            BOOST_CHECK(p521_msg == msg);
-            msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
-            if (!is_ecc) BOOST_CHECK(shrincs_msg == msg);
+        // The messages follow the chained rule, in the failing vectors too, but for the one change
+        // that the comment of the vector names. Else a vector could be wrong in a second part.
+        const bool bare_p521{comment.find("P-521 signs the bare sighash") != std::string::npos};
+        const bool shrincs_skips_secp256k1{comment.find("SHRINCS does not sign the secp256k1 signature") != std::string::npos};
+        const bool other_key_version{comment.find("signed with key_version 0") != std::string::npos};
+        BOOST_CHECK_MESSAGE(error || !(bare_p521 || shrincs_skips_secp256k1 || other_key_version), comment);
+        std::vector<unsigned char> msg{sighash.begin(), sighash.end()};
+        if (other_key_version) {
+            uint256 sighash0;
+            BOOST_REQUIRE(SignatureHashSchnorr(sighash0, execdata, tx, 0, hash_type, is_ecc ? SigVersion::P2MR_ECC : SigVersion::P2MR_PQC, txdata, MissingDataBehavior::ASSERT_FAIL, /*key_version=*/0));
+            BOOST_CHECK(sighash0 != sighash);
+            msg.assign(sighash0.begin(), sighash0.end());
         }
+        BOOST_CHECK_MESSAGE(secp256k1_msg == msg, comment);
+        msg.insert(msg.end(), secp256k1_sig.begin(), secp256k1_sig.end());
+        BOOST_CHECK_MESSAGE(p521_msg == (bare_p521 ? std::vector<unsigned char>{sighash.begin(), sighash.end()} : msg), comment);
+        msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
+        if (shrincs_skips_secp256k1) msg.erase(msg.begin() + sighash.size(), msg.begin() + sighash.size() + secp256k1_sig.size());
+        if (!is_ecc) BOOST_CHECK_MESSAGE(shrincs_msg == msg, comment);
     }
     BOOST_CHECK_GE(valid, 4U);
 }
