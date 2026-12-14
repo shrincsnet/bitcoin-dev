@@ -70,6 +70,17 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             other_ctx.back() ^= 1;
         }
         BOOST_CHECK(!shrincs::Verify(msg, sig, other_ctx, pubkey));
+        // Each bit of the first context byte on its own, and the context left out or cut to that byte
+        // (FND-010457 of shrincs.review): the vectors' first bytes are 0x00 and 0x62.
+        if (!ctx.empty()) {
+            for (int bit = 0; bit < 8; ++bit) {
+                auto flipped{ctx};
+                flipped[0] ^= 1 << bit;
+                BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, sig, flipped, pubkey), vec["comment"].get_str() << ", context bit " << bit);
+            }
+            BOOST_CHECK(!shrincs::Verify(msg, sig, {}, pubkey));
+            BOOST_CHECK(!shrincs::Verify(msg, sig, std::span{ctx}.first(1), pubkey));
+        }
         BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, std::span{pubkey}.first(47)));
     }
     BOOST_CHECK_GE(valid, 25U);
