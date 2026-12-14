@@ -70,6 +70,14 @@ static const kernel::Context btck_context_static{};
 
 namespace {
 
+// The flags of the interface are the interpreter's own bits: the P2MR and HashCover ones must stay in step with
+// script/interpreter.h, where they follow the upstream flags.
+static_assert(btck_ScriptVerificationFlags_TAPROOT == script_verify_flags{SCRIPT_VERIFY_TAPROOT}.as_int());
+static_assert(btck_ScriptVerificationFlags_P2MR == script_verify_flags{SCRIPT_VERIFY_P2MR}.as_int());
+static_assert(btck_ScriptVerificationFlags_P2MR_ECC_DISABLED == script_verify_flags{SCRIPT_VERIFY_P2MR_ECC_DISABLED}.as_int());
+static_assert(btck_ScriptVerificationFlags_CHECKSHRINCS == script_verify_flags{SCRIPT_VERIFY_CHECKSHRINCS}.as_int());
+static_assert(btck_ScriptVerificationFlags_P2MR_TAPSCRIPT == script_verify_flags{SCRIPT_VERIFY_P2MR_TAPSCRIPT}.as_int());
+
 bool is_valid_flag_combination(script_verify_flags flags)
 {
     if (flags & SCRIPT_VERIFY_CLEANSTACK && ~flags & (SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS)) return false;
@@ -668,7 +676,8 @@ int btck_script_pubkey_verify(const btck_ScriptPubkey* script_pubkey,
                               btck_ScriptVerifyStatus* status)
 {
     // Assert that all specified flags are part of the interface before continuing
-    assert((flags & ~btck_ScriptVerificationFlags_ALL) == 0);
+    // (P2MR_ECC_DISABLED is not in ALL: it is the rule of the blocks after the P2MR Tripwire trips.)
+    assert((flags & ~(btck_ScriptVerificationFlags_ALL | btck_ScriptVerificationFlags_P2MR_ECC_DISABLED)) == 0);
 
     if (!is_valid_flag_combination(script_verify_flags::from_int(flags))) {
         if (status) *status = btck_ScriptVerifyStatus_ERROR_INVALID_FLAGS_COMBINATION;
@@ -680,7 +689,8 @@ int btck_script_pubkey_verify(const btck_ScriptPubkey* script_pubkey,
 
     const PrecomputedTransactionData& txdata{precomputed_txdata ? btck_PrecomputedTransactionData::get(precomputed_txdata) : PrecomputedTransactionData(tx)};
 
-    if (flags & btck_ScriptVerificationFlags_TAPROOT && txdata.m_spent_outputs.empty()) {
+    // P2MR signatures commit to every spent output, as Taproot signatures do.
+    if (flags & (btck_ScriptVerificationFlags_TAPROOT | btck_ScriptVerificationFlags_P2MR) && txdata.m_spent_outputs.empty()) {
         if (status) *status = btck_ScriptVerifyStatus_ERROR_SPENT_OUTPUTS_REQUIRED;
         return 0;
     }

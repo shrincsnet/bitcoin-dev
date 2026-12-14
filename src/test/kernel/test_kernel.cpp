@@ -645,6 +645,41 @@ BOOST_AUTO_TEST_CASE(btck_script_verify_tests)
         /*taproot=*/true);
 }
 
+// Spends of a P2MR output (BIP 360, doc/p2mr-pqc.md) from src/test/data/p2mr_script_vectors.json, the spends of
+// test/functional/feature_p2mr.py: the library enforces P2MR only with its flag, as the node does where P2MR is active.
+BOOST_AUTO_TEST_CASE(btck_script_verify_p2mr)
+{
+    const ScriptPubkey p2mr_spk{hex_string_to_byte_vec("5220c33a0854f8b5ef91ba988d30355e1f480e7ffee37ff8b63968d4ddf6d2847628")};
+    const int64_t amount{100000};
+    // "P-521, empty signature, negated": a valid spend through the ECC leaf version (0xc4).
+    const Transaction ecc_spend{hex_string_to_byte_vec("020000000001019346a52e13b5af9283c0adff77f259eaf4aa3ba8b1cbb5f4d27d1646723fecdb8300000000fdffffff0180380100000000002251202913b252fe537830f843bfdc5fa7d20ba48639a87c86ff837b92d083c55ad7c1030045420169c5ae8b7ec175c8b7242935c685b46be75530ab439a7087cdd218bd0c9ca2b69151164d4406a4432d25bb0d8cdf91452518a8f9848946f8bb25e55bb7d171e96cac91a1c5448cb2923ee0ccd42d0c722e8e955856a7de6d1b44f177cee759b5bdc8c3ed8873bbc041304d8dc895f881ce08fc7708e57e06a89ab6ecdd547a20e13124c479525c9adae7b00f3ed202f97b5481808f605a03675e4863686952c73fc24bc097c0cd1c1ab5c4c4e95ef79b69c5c283cc1fe779fec4a0c0df698ddddac650591985933b045ced61fa6cd70faabc009340b4ddb927b74e7b3d8212430135f00ab500000000")};
+    // "SHRINCS, empty signature": a spend through the PQC leaf version (0xc2) whose script ends false.
+    const Transaction bad_spend{hex_string_to_byte_vec("020000000001019346a52e13b5af9283c0adff77f259eaf4aa3ba8b1cbb5f4d27d1646723fecdb1400000000fdffffff0180380100000000002251202913b252fe537830f843bfdc5fa7d20ba48639a87c86ff837b92d083c55ad7c1030033310162799fec8d04cb9b17c48e8eae9126586705fd0fee404b4bd2dbc6b2deb3cee2f8aed6a5777e74467d2894dba92adb5eaca1c37cc7b14a60c1f0f6a112339dd71ccac24db662c5fa0fde8b9ed7fcdb08366311aa8f4b60b219eb1007b6d127b89ff31fdad65b0536f19b06829eeb80d239c731e76e4b8791d9d7496395224bd90709e921a2138bd73f6b0b8edc3139679795d27f09b2963966e8d8dd63b54b1bb2fc1084196bbe6df9878b5613e97b0842ed8cfc9714082cc2f4b623585c91e2d655e8c2f7caf435a2b4c4f58903cc10709a5d00000000")};
+    std::vector<TransactionOutput> spent;
+    spent.emplace_back(p2mr_spk, amount);
+    const PrecomputedTransactionData ecc_txdata{/*tx_to=*/ecc_spend, /*spent_outputs=*/spent};
+    const PrecomputedTransactionData bad_txdata{/*tx_to=*/bad_spend, /*spent_outputs=*/spent};
+    constexpr auto VERIFY_ALL_PRE_P2MR{VERIFY_ALL_PRE_TAPROOT | ScriptVerificationFlags::TAPROOT};
+    auto status{ScriptVerifyStatus::OK};
+
+    // Without the P2MR flag a P2MR output is an unknown witness program: any spend of it is valid.
+    BOOST_CHECK(p2mr_spk.Verify(amount, bad_spend, &bad_txdata, 0, VERIFY_ALL_PRE_P2MR, status));
+    BOOST_CHECK(status == ScriptVerifyStatus::OK);
+    // With it, the P2MR rules apply.
+    for (const auto flags : {VERIFY_ALL_PRE_P2MR | ScriptVerificationFlags::P2MR, ScriptVerificationFlags::ALL}) {
+        BOOST_CHECK(!p2mr_spk.Verify(amount, bad_spend, &bad_txdata, 0, flags, status));
+        BOOST_CHECK(status == ScriptVerifyStatus::OK);
+        BOOST_CHECK(p2mr_spk.Verify(amount, ecc_spend, &ecc_txdata, 0, flags, status));
+        BOOST_CHECK(status == ScriptVerifyStatus::OK);
+        // Once the Tripwire is tripped, the ECC leaf version is disabled.
+        BOOST_CHECK(!p2mr_spk.Verify(amount, ecc_spend, &ecc_txdata, 0, flags | ScriptVerificationFlags::P2MR_ECC_DISABLED, status));
+        BOOST_CHECK(status == ScriptVerifyStatus::OK);
+    }
+    // P2MR signatures commit to every spent output: the spent outputs are required.
+    BOOST_CHECK(!p2mr_spk.Verify(amount, ecc_spend, nullptr, 0, VERIFY_ALL_PRE_TAPROOT | ScriptVerificationFlags::P2MR, status));
+    BOOST_CHECK(status == ScriptVerifyStatus::ERROR_SPENT_OUTPUTS_REQUIRED);
+}
+
 BOOST_AUTO_TEST_CASE(logging_tests)
 {
     btck_LoggingOptions logging_options = {

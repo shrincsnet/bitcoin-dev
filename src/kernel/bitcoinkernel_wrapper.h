@@ -111,6 +111,10 @@ enum class ScriptVerificationFlags : btck_ScriptVerificationFlags {
     CHECKSEQUENCEVERIFY = btck_ScriptVerificationFlags_CHECKSEQUENCEVERIFY,
     WITNESS = btck_ScriptVerificationFlags_WITNESS,
     TAPROOT = btck_ScriptVerificationFlags_TAPROOT,
+    P2MR = btck_ScriptVerificationFlags_P2MR,
+    P2MR_ECC_DISABLED = btck_ScriptVerificationFlags_P2MR_ECC_DISABLED,
+    CHECKSHRINCS = btck_ScriptVerificationFlags_CHECKSHRINCS,
+    P2MR_TAPSCRIPT = btck_ScriptVerificationFlags_P2MR_TAPSCRIPT,
     ALL = btck_ScriptVerificationFlags_ALL
 };
 

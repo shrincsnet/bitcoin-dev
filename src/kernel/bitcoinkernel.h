@@ -532,13 +532,20 @@ typedef uint32_t btck_ScriptVerificationFlags;
 #define btck_ScriptVerificationFlags_CHECKSEQUENCEVERIFY ((btck_ScriptVerificationFlags)(1U << 10)) //!< enable CHECKSEQUENCEVERIFY (BIP112)
 #define btck_ScriptVerificationFlags_WITNESS ((btck_ScriptVerificationFlags)(1U << 11))             //!< enable WITNESS (BIP141)
 #define btck_ScriptVerificationFlags_TAPROOT ((btck_ScriptVerificationFlags)(1U << 17))             //!< enable TAPROOT (BIPs 341 & 342)
+#define btck_ScriptVerificationFlags_P2MR ((btck_ScriptVerificationFlags)(1U << 21))                //!< enable Pay-to-Merkle-Root (BIP 360, doc/p2mr-pqc.md)
+#define btck_ScriptVerificationFlags_P2MR_ECC_DISABLED ((btck_ScriptVerificationFlags)(1U << 22))   //!< fail every spend through the ECC leaf version of P2MR, as in the blocks after the P2MR Tripwire trips (not in ALL)
+#define btck_ScriptVerificationFlags_CHECKSHRINCS ((btck_ScriptVerificationFlags)(1U << 23))        //!< HashCover: OP_CHECKSHRINCS* in BIP 342 tapscript
+#define btck_ScriptVerificationFlags_P2MR_TAPSCRIPT ((btck_ScriptVerificationFlags)(1U << 24))      //!< HashCover: P2MR leaves of version 0xc0 run as BIP 342 tapscript
 #define btck_ScriptVerificationFlags_ALL ((btck_ScriptVerificationFlags)(btck_ScriptVerificationFlags_P2SH |                \
                                                                          btck_ScriptVerificationFlags_DERSIG |              \
                                                                          btck_ScriptVerificationFlags_NULLDUMMY |           \
                                                                          btck_ScriptVerificationFlags_CHECKLOCKTIMEVERIFY | \
                                                                          btck_ScriptVerificationFlags_CHECKSEQUENCEVERIFY | \
                                                                          btck_ScriptVerificationFlags_WITNESS |             \
-                                                                         btck_ScriptVerificationFlags_TAPROOT))
+                                                                         btck_ScriptVerificationFlags_TAPROOT |             \
+                                                                         btck_ScriptVerificationFlags_P2MR |                \
+                                                                         btck_ScriptVerificationFlags_CHECKSHRINCS |        \
+                                                                         btck_ScriptVerificationFlags_P2MR_TAPSCRIPT))
 
 typedef uint8_t btck_ChainType;
 #define btck_ChainType_MAINNET ((btck_ChainType)(0))
@@ -770,14 +777,17 @@ BITCOINKERNEL_API btck_ScriptPubkey* BITCOINKERNEL_WARN_UNUSED_RESULT btck_scrip
  * @brief Verify if the input at input_index of tx_to spends the script pubkey
  * under the constraints specified by flags. If the
  * `btck_ScriptVerificationFlags_WITNESS` flag is set in the flags bitfield, the
- * amount parameter is used. If the taproot flag is set, the precomputed data
- * must contain the spent outputs.
+ * amount parameter is used. If the taproot or the P2MR flag is set, the
+ * precomputed data must contain the spent outputs. On a SHRINCSNET chain, verify
+ * with the P2MR flag where P2MR is active: without it, a P2MR output is an unknown
+ * witness program and any spend of it is valid. Add the P2MR_ECC_DISABLED flag once
+ * the P2MR Tripwire has tripped, and the HashCover flags where HashCover is active.
  *
  * @param[in] script_pubkey      Non-null, script pubkey to be spent.
  * @param[in] amount             Amount of the script pubkey's associated output. May be zero if
  *                               the witness flag is not set.
  * @param[in] tx_to              Non-null, transaction spending the script_pubkey.
- * @param[in] precomputed_txdata Nullable if the taproot flag is not set. Otherwise, precomputed data
+ * @param[in] precomputed_txdata Nullable if neither the taproot nor the P2MR flag is set. Otherwise, precomputed data
  *                               for tx_to with the spent outputs must be provided.
  * @param[in] input_index        Index of the input in tx_to spending the script_pubkey.
  * @param[in] flags              Bitfield of btck_ScriptVerificationFlags controlling validation constraints.
