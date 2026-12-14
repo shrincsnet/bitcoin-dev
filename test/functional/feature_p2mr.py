@@ -61,7 +61,10 @@ from test_framework.script import (
     OP_CHECKSIG,
     OP_CHECKSIGADD,
     OP_CHECKSIGVERIFY,
+    OP_CODESEPARATOR,
     OP_DROP,
+    OP_ENDIF,
+    OP_IF,
     OP_NOT,
     OP_NUMEQUAL,
     OP_TRUE,
@@ -132,8 +135,8 @@ class Signer:
         self.leaf = leaf
         self.annex = annex
 
-    def sighash(self, hash_type=SIGHASH_ALL, key_version=0):
-        return p2mr_sighash(self.tx, [self.spent], hash_type, 0, self.leaf, key_version=key_version, annex=self.annex)
+    def sighash(self, hash_type=SIGHASH_ALL, key_version=0, codeseparator_pos=0xffffffff):
+        return p2mr_sighash(self.tx, [self.spent], hash_type, 0, self.leaf, key_version=key_version, annex=self.annex, codeseparator_pos=codeseparator_pos)
 
 
 def flip(data, pos=0):
@@ -264,6 +267,15 @@ class P2MRTest(BitcoinTestFramework):
         ])
         # A tree of depth zero: anyone can spend it.
         self.single = p2mr_construct([("only", CScript([k_shrincs1, OP_CHECKSIG]), pqc)])
+        # Leaves with OP_CODESEPARATOR, in a tree of their own. Opcode positions count every
+        # opcode from 0, pushes and unexecuted ones included (BIP 342).
+        self.codesep_tree = p2mr_construct([
+            # The separator is at position 2.
+            ("pqc_codesep", CScript([k_shrincs1, OP_CHECKSIGVERIFY, OP_CODESEPARATOR, k_shrincs1, OP_CHECKSIG]), pqc),
+            ("ecc_codesep", CScript([self.p521_pubkey1, OP_CHECKSIGVERIFY, OP_CODESEPARATOR, self.p521_pubkey1, OP_CHECKSIG]), ecc),
+            # The separator is at position 1, and runs if the top stack element is 1.
+            ("ecc_codesep_if", CScript([OP_IF, OP_CODESEPARATOR, OP_ENDIF, self.p521_pubkey1, OP_CHECKSIG]), ecc),
+        ])
 
     def make_cases(self):
         s1, s2 = self.shrincs1, self.shrincs2
@@ -481,6 +493,35 @@ class P2MRTest(BitcoinTestFramework):
         ]
         return cases
 
+    def make_codesep_cases(self):
+        """Spends of the leaves with OP_CODESEPARATOR: a signature commits to the position of
+        the last OP_CODESEPARATOR executed before it is checked, or 0xffffffff if none was."""
+        s1, e1 = self.shrincs1, self.p521_seckey1
+        ALL, SH = SIGHASH_ALL, KEY_TYPE_SHRINCS
+        NONE = 0xffffffff
+
+        def shrincs(pos=NONE):
+            return lambda s: [sign_pqc_shrincs(s1, s.sighash(ALL, SH, pos), ALL)]
+
+        def ecc(pos=NONE):
+            return lambda s: [sign_ecc(e1, s.sighash(0, 0, pos))]
+
+        # The first signature checked is the last one in the list.
+        return [
+            Case("OP_CODESEPARATOR, SHRINCS", "pqc_codesep", lambda s: shrincs(2)(s) + shrincs()(s)),
+            Case("OP_CODESEPARATOR, SHRINCS, both signed for no separator", "pqc_codesep", lambda s: shrincs()(s) + shrincs()(s), ERR_SHRINCS),
+            Case("OP_CODESEPARATOR, SHRINCS, both signed for the separator", "pqc_codesep", lambda s: shrincs(2)(s) + shrincs(2)(s), ERR_SHRINCS),
+            Case("OP_CODESEPARATOR, SHRINCS, signed for the position after the separator", "pqc_codesep", lambda s: shrincs(3)(s) + shrincs()(s), ERR_SHRINCS),
+            Case("OP_CODESEPARATOR, P-521", "ecc_codesep", lambda s: ecc(2)(s) + ecc()(s), ecc=True),
+            Case("OP_CODESEPARATOR, P-521, both signed for no separator", "ecc_codesep", lambda s: ecc()(s) + ecc()(s), ERR_P521, ecc=True),
+            Case("OP_CODESEPARATOR, P-521, both signed for the separator", "ecc_codesep", lambda s: ecc(2)(s) + ecc(2)(s), ERR_P521, ecc=True),
+            Case("OP_CODESEPARATOR, P-521, signatures swapped", "ecc_codesep", lambda s: ecc()(s) + ecc(2)(s), ERR_P521, ecc=True),
+            Case("OP_CODESEPARATOR executed, P-521", "ecc_codesep_if", lambda s: ecc(1)(s) + [b"\x01"], ecc=True),
+            Case("OP_CODESEPARATOR executed, P-521, signed for no separator", "ecc_codesep_if", lambda s: ecc()(s) + [b"\x01"], ERR_P521, ecc=True),
+            Case("OP_CODESEPARATOR not executed, P-521", "ecc_codesep_if", lambda s: ecc()(s) + [b""], ecc=True),
+            Case("OP_CODESEPARATOR not executed, P-521, signed for its position", "ecc_codesep_if", lambda s: ecc(1)(s) + [b""], ERR_P521, ecc=True),
+        ]
+
     def test_before_activation(self):
         node = self.nodes[0]
         self.log.info("Before activation, anyone can spend a witness v2 output, in a block only")
@@ -499,14 +540,100 @@ class P2MRTest(BitcoinTestFramework):
 
     def test_cases(self):
         node = self.nodes[0]
-        cases = self.make_cases()
-        self.log.info(f"Check {len(cases)} spends against the mempool and in blocks")
-        funded = self.fund([self.tree.scriptPubKey] * len(cases))
-        self.confirm()
         vectors = []
         valid = []
+        for tree, cases in ((self.tree, self.make_cases()), (self.codesep_tree, self.make_codesep_cases())):
+            self.check_cases(tree, cases, vectors, valid)
+        self.check_multi_input(vectors, valid)
+        assert_equal(node.getrawmempool(), [])
+        self.log.info(f"Mine the {len(valid)} valid spends, {sum(tx.get_weight() for tx in valid)} weight units")
+        self.mine(valid)
+        for tx in valid:
+            assert_equal(node.gettxout(tx.vin[0].prevout.hash.to_bytes(32, "big").hex(), tx.vin[0].prevout.n), None)
+
+        dump_dir = os.environ.get("TEST_DUMP_DIR")
+        if dump_dir:
+            with open(os.path.join(dump_dir, "p2mr_script_vectors.json"), "w") as f:
+                json.dump(vectors, f, indent=0)
+
+    def check_multi_input(self, vectors, valid):
+        """Check spends of two inputs, where the signature hashes see both of them and the outputs."""
+        node = self.nodes[0]
+        self.log.info("Check spends of two inputs")
+        ecc_leaf = self.tree.leaves["ecc_p521"]
+        pqc_leaf = self.tree.leaves["pqc_shrincs"]
+        funded = self.fund([self.tree.scriptPubKey] * 4)
+        self.confirm()
+        spent = [out for _, out in funded]
+
+        def make_tx(outpoints, n_outputs):
+            tx = CTransaction()
+            tx.version = 2
+            tx.vin = [CTxIn(outpoint, nSequence=0xfffffffd) for outpoint in outpoints]
+            tx.vout = [CTxOut(AMOUNT - FEE - i, self.wallet.get_output_script()) for i in range(n_outputs)]
+            return tx
+
+        def sighash(tx, spent_list, hash_type, index, leaf, key_version=0):
+            return p2mr_sighash(tx, spent_list, hash_type, index, leaf, key_version=key_version)
+
+        def set_witness(tx, sigs, leaves):
+            tx.wit.vtxinwit = [CTxInWitness() for _ in tx.vin]
+            for wit, sig, leaf in zip(tx.wit.vtxinwit, sigs, leaves):
+                wit.scriptWitness.stack = [sig, bytes(leaf.script), p2mr_control_block(leaf)]
+
+        def add_rows(name, tx, spent_list, leaves, errors):
+            for index, (leaf, error) in enumerate(zip(leaves, errors)):
+                vectors.append({
+                    "comment": f"{name}, input {index}",
+                    "tx": tx.serialize().hex(),
+                    "prevout": spent_list[index].serialize().hex(),
+                    "error": error,
+                    "standard_error": error,
+                    "ecc": leaf is ecc_leaf,
+                    "input": index,
+                    "prevouts": [out.serialize().hex() for out in spent_list],
+                })
+
+        # A: input 0 signs its own output alone, input 1 signs its own output and drops the
+        # shared hashes, and so the other input.
+        spent_a = spent[:2]
+        tx_a = make_tx([funded[0][0], funded[1][0]], 2)
+        sig0 = sign_ecc(self.p521_seckey1, sighash(tx_a, spent_a, SIGHASH_SINGLE, 0, ecc_leaf), SIGHASH_SINGLE)
+        hash_type = SIGHASH_SINGLE | SIGHASH_ANYONECANPAY
+        sig1 = sign_pqc_shrincs(self.shrincs1, sighash(tx_a, spent_a, hash_type, 1, pqc_leaf, KEY_TYPE_SHRINCS), hash_type)
+        set_witness(tx_a, [sig0, sig1], [ecc_leaf, pqc_leaf])
+        leaves_a = [ecc_leaf, pqc_leaf]
+        add_rows("two inputs, SIGHASH_SINGLE and SIGHASH_SINGLE|ANYONECANPAY", tx_a, spent_a, leaves_a, [None, None])
+        assert_equal(node.testmempoolaccept([tx_a.serialize().hex()])[0]["allowed"], True)
+        valid.append(tx_a)
+
+        # The same with the outputs swapped: each signature covers the output at its own index.
+        tx_swapped = CTransaction(tx_a)
+        tx_swapped.vout = tx_a.vout[::-1]
+        add_rows("two inputs, outputs swapped", tx_swapped, spent_a, leaves_a, [ERR_P521, ERR_SHRINCS])
+        # The mempool reports the first failing input, a block the second one.
+        self.check_invalid(tx_swapped, ERR_SHRINCS, ERR_P521)
+
+        # B: one output for two inputs. The second input asks for SIGHASH_SINGLE, which has no
+        # output to cover at its index, so the node refuses the hash type before it verifies
+        # the signature. Its message does not matter, so it signs the one of the first input.
+        spent_b = spent[2:]
+        tx_b = make_tx([funded[2][0], funded[3][0]], 1)
+        msg = sighash(tx_b, spent_b, SIGHASH_ALL, 0, ecc_leaf)
+        sig_all = sign_ecc(self.p521_seckey1, msg, SIGHASH_ALL)
+        sig_single = sign_ecc(self.p521_seckey1, msg, SIGHASH_SINGLE)
+        set_witness(tx_b, [sig_all, sig_single], [ecc_leaf, ecc_leaf])
+        add_rows("two inputs, one output, SIGHASH_SINGLE of the second input", tx_b, spent_b, [ecc_leaf, ecc_leaf], [None, ERR_HASHTYPE])
+        self.check_invalid(tx_b, ERR_HASHTYPE)
+
+    def check_cases(self, tree, cases, vectors, valid):
+        """Check spends of the leaves of a tree against the mempool, and the invalid ones in blocks."""
+        node = self.nodes[0]
+        self.log.info(f"Check {len(cases)} spends against the mempool and in blocks")
+        funded = self.fund([tree.scriptPubKey] * len(cases))
+        self.confirm()
         for case, (outpoint, spent) in zip(cases, funded):
-            leaf = self.tree.leaves[case.leaf]
+            leaf = tree.leaves[case.leaf]
             tx = self.spend(outpoint, spent, leaf, case)
             tx_hex = tx.serialize().hex()
             self.log.debug(f"{case.name}: {len(tx_hex) // 2} bytes")
@@ -526,16 +653,6 @@ class P2MRTest(BitcoinTestFramework):
             else:
                 assert_equal(node.testmempoolaccept([tx_hex])[0]["allowed"], True)
             valid.append(tx)
-        assert_equal(node.getrawmempool(), [])
-        self.log.info(f"Mine the {len(valid)} valid spends, {sum(tx.get_weight() for tx in valid)} weight units")
-        self.mine(valid)
-        for tx in valid:
-            assert_equal(node.gettxout(tx.vin[0].prevout.hash.to_bytes(32, "big").hex(), tx.vin[0].prevout.n), None)
-
-        dump_dir = os.environ.get("TEST_DUMP_DIR")
-        if dump_dir:
-            with open(os.path.join(dump_dir, "p2mr_script_vectors.json"), "w") as f:
-                json.dump(vectors, f, indent=0)
 
     def test_depth_zero(self):
         node = self.nodes[0]

@@ -35,16 +35,24 @@
 BOOST_FIXTURE_TEST_SUITE(p2mr_tests, BasicTestingSetup)
 
 namespace {
-/** The script error of a spend under some flags, or nothing if it is valid. */
-std::optional<std::string> ScriptResult(const CTransaction& tx, const CTxOut& prevout, script_verify_flags flags)
+/** The script error of one input under some flags, or nothing if it is valid. The
+ * signature hashes see every spent output. */
+std::optional<std::string> ScriptResult(const CTransaction& tx, const std::vector<CTxOut>& prevouts, size_t index, script_verify_flags flags)
 {
     PrecomputedTransactionData txdata;
-    txdata.Init(tx, std::vector<CTxOut>{prevout});
+    txdata.Init(tx, std::vector<CTxOut>{prevouts});
+    const CTxOut& prevout{prevouts.at(index)};
     ScriptError serror;
-    const bool ok{VerifyScript(tx.vin[0].scriptSig, prevout.scriptPubKey, &tx.vin[0].scriptWitness, flags, TransactionSignatureChecker{&tx, 0, prevout.nValue, txdata, MissingDataBehavior::ASSERT_FAIL}, &serror)};
+    const bool ok{VerifyScript(tx.vin[index].scriptSig, prevout.scriptPubKey, &tx.vin[index].scriptWitness, flags, TransactionSignatureChecker{&tx, static_cast<unsigned int>(index), prevout.nValue, txdata, MissingDataBehavior::ASSERT_FAIL}, &serror)};
     BOOST_CHECK_EQUAL(ok, serror == SCRIPT_ERR_OK);
     if (ok) return std::nullopt;
     return ScriptErrorString(serror);
+}
+
+/** The same for a transaction of one input. */
+std::optional<std::string> ScriptResult(const CTransaction& tx, const CTxOut& prevout, script_verify_flags flags)
+{
+    return ScriptResult(tx, std::vector<CTxOut>{prevout}, 0, flags);
 }
 
 std::optional<std::string> OptionalString(const UniValue& value)
@@ -61,7 +69,7 @@ const script_verify_flags CONSENSUS_FLAGS{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DER
 BOOST_AUTO_TEST_CASE(script_vectors)
 {
     const UniValue vectors{read_json(json_tests::p2mr_script_vectors)};
-    size_t valid{0}, ecc{0};
+    size_t valid{0}, ecc{0}, multi_input{0};
     for (const UniValue& vec : vectors.getValues()) {
         const std::string comment{vec["comment"].get_str()};
         CMutableTransaction mtx;
@@ -69,6 +77,18 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         const CTransaction tx{mtx};
         CTxOut prevout;
         SpanReader{ParseHex(vec["prevout"].get_str())} >> prevout;
+        // Rows of more than one input say which input they are about, and all the spent outputs.
+        const size_t index{vec.exists("input") ? vec["input"].getInt<size_t>() : 0};
+        std::vector<CTxOut> prevouts{prevout};
+        if (vec.exists("prevouts")) {
+            prevouts.clear();
+            for (const UniValue& hex : vec["prevouts"].getValues()) {
+                SpanReader{ParseHex(hex.get_str())} >> prevouts.emplace_back();
+            }
+            multi_input++;
+            BOOST_REQUIRE_MESSAGE(prevouts.size() == tx.vin.size() && index < prevouts.size(), comment);
+            BOOST_CHECK_MESSAGE(prevouts[index].scriptPubKey == prevout.scriptPubKey && prevouts[index].nValue == prevout.nValue, comment);
+        }
         const auto error{OptionalString(vec["error"])};
         const auto standard_error{OptionalString(vec["standard_error"])};
         const bool is_ecc{vec["ecc"].get_bool()};
@@ -76,13 +96,13 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         ecc += is_ecc;
 
         // Where P2MR is not active, anyone can spend the output, in a block only.
-        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS), comment);
-        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, STANDARD_SCRIPT_VERIFY_FLAGS) == ScriptErrorString(SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM), comment);
+        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevouts, index, CONSENSUS_FLAGS), comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevouts, index, STANDARD_SCRIPT_VERIFY_FLAGS) == ScriptErrorString(SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM), comment);
         // P2MR as a consensus rule, and with the standardness rules.
-        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR) == error, comment);
-        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR) == standard_error, comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevouts, index, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR) == error, comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevouts, index, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR) == standard_error, comment);
         // Once the Tripwire is tripped, every spend through the ECC leaf version fails, and nothing else changes.
-        const auto disabled{ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED)};
+        const auto disabled{ScriptResult(tx, prevouts, index, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED)};
         if (is_ecc) {
             BOOST_CHECK_MESSAGE(disabled == ScriptErrorString(SCRIPT_ERR_P2MR_ECC_DISABLED), comment);
             BOOST_CHECK_MESSAGE(MaySpendP2MREccLeaf(tx), comment);
@@ -90,7 +110,7 @@ BOOST_AUTO_TEST_CASE(script_vectors)
             BOOST_CHECK_MESSAGE(disabled == error, comment);
         }
         // The flag does nothing without the P2MR rules.
-        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED), comment);
+        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevouts, index, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED), comment);
 
         // The outputs are P2MR outputs, with a bech32m address of witness version 2.
         std::vector<std::vector<unsigned char>> solutions;
@@ -102,6 +122,7 @@ BOOST_AUTO_TEST_CASE(script_vectors)
     BOOST_CHECK_GE(vectors.size(), 80U);
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(ecc, 20U);
+    BOOST_CHECK_GE(multi_input, 1U);
 }
 
 // The vectors for other implementations of the key types with a secp256k1 part. They come
