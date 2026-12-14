@@ -86,8 +86,10 @@ def main():
 
     vectors = []
 
-    def add(comment, leaf_name, hash_type, make_parts, error=None):
-        """make_parts(sighash) returns the parts of the signature, and their messages."""
+    def add(comment, leaf_name, hash_type, make_parts, error=None, *, tree=tree, spent=spent, pqc_key=pqc_key, bad_secp_pubkey=None):
+        """make_parts(sighash) returns the parts of the signature, and their messages.
+
+        bad_secp_pubkey is the secp256k1 part of the key if it is not the one of "keys"."""
         leaf = tree.leaves[leaf_name]
         pqc = leaf_name == "pqc"
         key_version = KEY_TYPE_HYBRID_SECP256K1 if pqc else ECC_KEY_VERSION_HYBRID_SECP256K1
@@ -121,6 +123,8 @@ def main():
             "p521_msg": parts["p521_msg"].hex(),
             "p521_sig": parts["p521_sig"].hex(),
         }
+        if bad_secp_pubkey is not None:
+            vector["secp256k1_pubkey"] = bad_secp_pubkey.hex()
         if pqc:
             vector["shrincs_msg"] = parts["shrincs_msg"].hex()
             vector["shrincs_sig"] = parts["shrincs_sig"].hex()
@@ -161,6 +165,18 @@ def main():
     sighash0 = p2mr_sighash(tx0, [spent], SIGHASH_DEFAULT, 0, tree.leaves["ecc"], key_version=0)
     add("invalid: ECC 98-byte key, signed with key_version 0", "ecc", SIGHASH_DEFAULT,
         lambda m: chained(sighash0, pqc=False), ERR_SECP256K1)
+
+    # A 32-byte secp256k1 part that is not an x-only point (it is larger than the field size): the
+    # signature parts are those of the valid key, so only the key is wrong.
+    bad_secp_pubkey = bytes([0xff] * 32)
+    bad_pqc_key = pqc_hybrid_secp256k1_pubkey(shrincs_key, p521_pubkey, bad_secp_pubkey)
+    bad_tree = p2mr_construct([
+        ("pqc", CScript([bad_pqc_key, OP_CHECKSIG]), LEAF_VERSION_PQC),
+        ("ecc", CScript([ecc_key, OP_CHECKSIG]), LEAF_VERSION_ECC),
+    ])
+    add("invalid: PQC 0x07, the secp256k1 key is not an x-only point", "pqc", SIGHASH_ALL,
+        lambda m: chained(m), ERR_SECP256K1, tree=bad_tree, spent=CTxOut(AMOUNT, bad_tree.scriptPubKey),
+        pqc_key=bad_pqc_key, bad_secp_pubkey=bad_secp_pubkey)
 
     out = {
         "comment": "P2MR secp256k1 hybrid key types, see doc/p2mr-pqc.md. Written by contrib/p2mr/gen_hybrid_secp256k1_vectors.py. "

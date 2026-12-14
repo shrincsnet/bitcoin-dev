@@ -157,7 +157,14 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         const auto& stack{tx.vin[0].scriptWitness.stack};
         BOOST_REQUIRE_EQUAL(stack.size(), 3U);
         const auto pubkey{ParseHex(vec["pubkey"].get_str())};
-        BOOST_CHECK(pubkey == (is_ecc ? ecc_key : pqc_key));
+        // A vector can carry its own secp256k1 part, to test one that is not a valid key.
+        const bool own_key{vec.exists("secp256k1_pubkey")};
+        const auto row_secp256k1_pubkey{own_key ? ParseHex(vec["secp256k1_pubkey"].get_str()) : secp256k1_pubkey};
+        std::vector<unsigned char> row_pqc_key{pqc_key};
+        row_pqc_key.erase(row_pqc_key.end() - secp256k1_pubkey.size(), row_pqc_key.end());
+        row_pqc_key.insert(row_pqc_key.end(), row_secp256k1_pubkey.begin(), row_secp256k1_pubkey.end());
+        BOOST_CHECK(pubkey == (is_ecc ? ecc_key : row_pqc_key));
+        BOOST_CHECK_EQUAL(own_key, !XOnlyPubKey{row_secp256k1_pubkey}.IsFullyValid());
         const CScript leaf_script{CScript{} << pubkey << OP_CHECKSIG};
         BOOST_CHECK_EQUAL(HexStr(leaf_script), vec["leaf_script"].get_str());
         BOOST_CHECK(std::ranges::equal(stack[1], leaf_script));
@@ -199,6 +206,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         BOOST_CHECK_EQUAL(HexStr(sig), vec["signature"].get_str());
         // Each part is a valid signature of its message.
         BOOST_CHECK(XOnlyPubKey{secp256k1_pubkey}.VerifySchnorr(uint256{secp256k1_msg}, secp256k1_sig));
+        BOOST_CHECK(!own_key || !XOnlyPubKey{row_secp256k1_pubkey}.VerifySchnorr(uint256{secp256k1_msg}, secp256k1_sig));
         BOOST_CHECK(p521::VerifySchnorr(p521_msg, p521_sig, p521_pubkey));
         if (!is_ecc) BOOST_CHECK(shrincs::Verify(shrincs_msg, shrincs_sig, {}, shrincs_pubkey));
         // In the valid vectors, the messages follow the chained rule.
