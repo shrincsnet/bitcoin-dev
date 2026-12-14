@@ -291,7 +291,7 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
         keys.push_back(key[i].GetPubKey());
 
     CMutableTransaction txFrom;
-    txFrom.vout.resize(10);
+    txFrom.vout.resize(11);
 
     // First three are standard:
     CScript pay1 = GetScriptForDestination(PKHash(key[0].GetPubKey()));
@@ -351,6 +351,12 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
     witnessUnknown << OP_16 << ToByteVector(uint256::ONE);
     txFrom.vout[9].scriptPubKey = witnessUnknown;
     txFrom.vout[9].nValue = 1000;
+
+    // vout[10] is a witness v2 program, which is P2MR: non-standard only where P2MR is not active
+    CScript p2mr;
+    p2mr << OP_2 << ToByteVector(uint256::ONE);
+    txFrom.vout[10].scriptPubKey = p2mr;
+    txFrom.vout[10].nValue = 1000;
 
     AddCoins(coins, CTransaction(txFrom), 0);
 
@@ -488,6 +494,23 @@ BOOST_AUTO_TEST_CASE(ValidateInputsStandardness)
         BOOST_CHECK(txWitnessUnknown_res.IsInvalid());
         BOOST_CHECK_EQUAL(txWitnessUnknown_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
         BOOST_CHECK_EQUAL(txWitnessUnknown_res.GetDebugMessage(), "input 0 witness program is undefined");
+    }
+
+    // TxoutType::WITNESS_V2_P2MR
+    {
+        CMutableTransaction txP2MR;
+        txP2MR.vout.resize(1);
+        txP2MR.vout[0].scriptPubKey = GetScriptForDestination(PKHash(key[1].GetPubKey()));
+        txP2MR.vout[0].nValue = 1000;
+        txP2MR.vin.resize(1);
+        txP2MR.vin[0].prevout.n = 10;
+        txP2MR.vin[0].prevout.hash = txFrom.GetHash();
+        BOOST_CHECK(::ValidateInputsStandardness(CTransaction(txP2MR), coins, /*p2mr_active=*/true).IsValid());
+        const auto txP2MR_res = ::ValidateInputsStandardness(CTransaction(txP2MR), coins, /*p2mr_active=*/false);
+        BOOST_CHECK(txP2MR_res.IsInvalid());
+        BOOST_CHECK(txP2MR_res.GetResult() == TxValidationResult::TX_INPUTS_NOT_STANDARD);
+        BOOST_CHECK_EQUAL(txP2MR_res.GetRejectReason(), "bad-txns-nonstandard-inputs");
+        BOOST_CHECK_EQUAL(txP2MR_res.GetDebugMessage(), "input 0 witness program is undefined");
     }
 }
 

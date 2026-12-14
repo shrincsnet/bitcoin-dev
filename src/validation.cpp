@@ -892,7 +892,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     if (m_pool.m_opts.require_standard) {
-        state = ValidateInputsStandardness(tx, m_view);
+        const bool p2mr_active{static_cast<bool>(GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman) & SCRIPT_VERIFY_P2MR)};
+        state = ValidateInputsStandardness(tx, m_view, p2mr_active);
         if (state.IsInvalid()) {
             return false;
         }

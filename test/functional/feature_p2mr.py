@@ -108,7 +108,6 @@ NONSTD_LEAF_VERSION = "Taproot version reserved for soft-fork upgrades"
 NONSTD_OP_SUCCESS = "OP_SUCCESSx reserved for soft-fork upgrades"
 NONSTD_DEPTH_ZERO = "P2MR script trees of a single leaf are reserved for soft-fork upgrades"
 NONSTD_WITNESS = "bad-witness-nonstandard"
-NONSTD_WITNESS_VERSION = "Witness version reserved for soft-fork upgrades"
 
 # A spend to test.
 # - name: what it is
@@ -493,7 +492,11 @@ class P2MRTest(BitcoinTestFramework):
         self.confirm()
         leaf = self.tree.leaves["pqc_shrincs"]
         tx = self.spend(outpoint, spent, leaf, Case("garbage", "pqc_shrincs", lambda s: [bytes(600)]))
-        assert_raises_rpc_error(-26, NONSTD_WITNESS_VERSION, node.sendrawtransaction, tx.serialize().hex())
+        # The spend is refused as such, as for any other undefined witness program, whatever its witness.
+        assert_raises_rpc_error(-26, "bad-txns-nonstandard-inputs", node.sendrawtransaction, tx.serialize().hex())
+        tx.wit.vtxinwit[0].scriptWitness.stack.append(b"\x50" + bytes(10))  # An annex, which IsWitnessStandard would refuse as mutated
+        assert_raises_rpc_error(-26, "bad-txns-nonstandard-inputs", node.sendrawtransaction, tx.serialize().hex())
+        tx.wit.vtxinwit[0].scriptWitness.stack.pop()
         self.mine([tx])
         assert_equal(node.getrawmempool(), [])
 
