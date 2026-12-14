@@ -22,8 +22,13 @@ alone, and which the Tripwire does not disable.)
 **Signet reset.** The secp256k1 hybrid key types change the consensus rules of
 P2MR from its activation height: key type `0x07` was an unknown (anyone-can-spend)
 type before, and 98-byte keys of the ECC leaf version were unknown too. There is
-no new deployment. A signet that ran the earlier rules must be started again from
-a new genesis (or a new `signetchallenge`), with all nodes on this version.
+no new deployment. A signet that ran the earlier rules must be started again with
+all nodes on this version. The node does not detect a signet that ran the earlier
+rules, and it neither warns nor refuses to start on one. The signet genesis block
+is fixed in the code for every challenge, so the reset is a new `signetchallenge`
+(which also changes the P2P message start) together with a new data directory: a
+new challenge on the old `signet` data directory stops at start-up with "Corrupted
+block database detected".
 
 The design post is a sketch, not a specification. Where it leaves a choice open,
 this document says what the code does: those choices are this branch's own, and
