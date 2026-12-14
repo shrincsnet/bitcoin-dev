@@ -71,6 +71,14 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
         }
         BOOST_CHECK(!shrincs::Verify(msg, sig, other_ctx, pubkey));
         BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, std::span{pubkey}.first(47)));
+        // Only the exact key size is accepted: an empty key, and a key with
+        // trailing bytes after a valid one, fail too.
+        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, {}));
+        auto longer_key{pubkey};
+        longer_key.push_back(0);
+        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, longer_key));
+        longer_key.resize(pubkey.size() + 16);
+        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, longer_key));
     }
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(stateless, 2U);
