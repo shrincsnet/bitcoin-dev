@@ -2421,6 +2421,11 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             execdata.m_validation_weight_left_init = true;
             return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::TAPSCRIPT, checker, execdata, serror);
         }
+        // Once the Tripwire is tripped, every spend through the ECC leaf version is invalid, whatever
+        // the script (doc/p2mr-pqc.md), a tree of a single leaf included: check before depth zero.
+        if ((control[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC && (flags & SCRIPT_VERIFY_P2MR_ECC_DISABLED)) {
+            return set_error(serror, SCRIPT_ERR_P2MR_ECC_DISABLED);
+        }
         if (control.size() == P2MR_CONTROL_BASE_SIZE) {
             // A script tree of depth zero, which has a single leaf, is not executed:
             // it is reserved for soft-fork upgrades and anyone can spend it. (With HashCover,
@@ -2438,8 +2443,7 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return ExecuteWitnessScript(stack, exec_script, flags, SigVersion::P2MR_PQC, checker, execdata, serror);
         }
         if ((control[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC) {
-            // Tapscript with P-521 public keys (leaf version 0xc4)
-            if (flags & SCRIPT_VERIFY_P2MR_ECC_DISABLED) return set_error(serror, SCRIPT_ERR_P2MR_ECC_DISABLED);
+            // Tapscript with P-521 public keys (leaf version 0xc4); disabled once the Tripwire is tripped (above).
             exec_script = CScript(script.begin(), script.end());
             execdata.m_validation_weight_left = ::GetSerializeSize(witness.stack) + VALIDATION_WEIGHT_OFFSET;
             execdata.m_validation_weight_left_init = true;

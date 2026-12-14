@@ -284,6 +284,15 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
         BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, sibling, on), SCRIPT_ERR_EVAL_FALSE);
         BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, depth0, on), SCRIPT_ERR_OK);
         BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, depth0, base), SCRIPT_ERR_OK);
+        // Once the Tripwire is tripped, every spend through the ECC leaf version fails, a tree of
+        // one leaf included; the PQC leaf version is not affected.
+        const ScriptError disabled{version == P2MR_LEAF_ECC ? SCRIPT_ERR_P2MR_ECC_DISABLED : SCRIPT_ERR_OK};
+        for (const script_verify_flags flags : {base, on}) {
+            BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, depth0, flags | SCRIPT_VERIFY_P2MR_ECC_DISABLED), disabled);
+            BOOST_CHECK_EQUAL(SpendP2MR(passes, version, {}, depth0, flags | SCRIPT_VERIFY_P2MR_ECC_DISABLED), disabled);
+        }
+        BOOST_CHECK_EQUAL(SpendP2MR(fails, version, {}, sibling, on | SCRIPT_VERIFY_P2MR_ECC_DISABLED),
+                          version == P2MR_LEAF_ECC ? SCRIPT_ERR_P2MR_ECC_DISABLED : SCRIPT_ERR_EVAL_FALSE);
     }
     // Policy: before HashCover, leaves of version 0xc0 are of an unknown version (and a tree of one
     // leaf is reserved); with it, they are standard tapscript.

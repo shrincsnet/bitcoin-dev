@@ -61,7 +61,9 @@ The witness is that of a Taproot script path spend:
   script, unless the leaf is of version `0xc0` and HashCover is active:
   **anyone can spend a tree of a single leaf of version `0xc2` or `0xc4`**. BIP
   360 0.12 reserved these for later soft forks. Always build trees of two leaves
-  or more for those leaf versions.
+  or more for those leaf versions. Once the Tripwire is tripped, a spend of a
+  tree of a single leaf of version `0xc4` is invalid too, like every spend
+  through the ECC leaf version (see "The Tripwire").
 - Otherwise the script runs under the rules of its leaf version:
 
 | Leaf version | Control byte | Rules |
@@ -272,7 +274,7 @@ P2MRs differ in the other leaf versions only:
 |---|---|---|
 | `0xc0` | tapscript, at every depth | tapscript, at every depth |
 | `0xc2` | valid without running | PQC leaf version (a tree of one leaf: anyone can spend) |
-| `0xc4` | valid without running | ECC leaf version (a tree of one leaf: anyone can spend) |
+| `0xc4` | valid without running | ECC leaf version (a tree of one leaf: anyone can spend until the Tripwire trips) |
 | any other | valid without running | valid without running |
 
 The leaf versions `0xc2` and `0xc4` keep their rules: `0xd2` to `0xd4` are still
