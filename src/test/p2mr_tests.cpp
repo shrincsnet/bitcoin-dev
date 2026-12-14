@@ -29,6 +29,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -62,6 +63,9 @@ BOOST_AUTO_TEST_CASE(script_vectors)
 {
     const UniValue vectors{read_json(json_tests::p2mr_script_vectors)};
     size_t valid{0}, ecc{0};
+    // The comments of the rows that fail on the shape of the control block (FND-015223 of shrincs.review): the
+    // counts below would not notice if a new export lost them, so they are required by name.
+    std::set<std::string> control_errors;
     for (const UniValue& vec : vectors.getValues()) {
         const std::string comment{vec["comment"].get_str()};
         CMutableTransaction mtx;
@@ -74,6 +78,9 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         const bool is_ecc{vec["ecc"].get_bool()};
         valid += !error;
         ecc += is_ecc;
+        if (error == ScriptErrorString(SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE) || error == ScriptErrorString(SCRIPT_ERR_P2MR_CONTROL_BIT)) {
+            control_errors.insert(comment);
+        }
 
         // Where P2MR is not active, anyone can spend the output, in a block only.
         BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS), comment);
@@ -102,6 +109,10 @@ BOOST_AUTO_TEST_CASE(script_vectors)
     BOOST_CHECK_GE(vectors.size(), 80U);
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(ecc, 20U);
+    for (const std::string c : {"empty control block", "control block of a size that is not 1 + 32n",
+                                "Merkle branch of 129 hashes", "lowest bit of the control block not set"}) {
+        BOOST_CHECK_MESSAGE(control_errors.contains(c), "missing control block case: " + c);
+    }
 }
 
 // The vectors for other implementations of the key types with a secp256k1 part. They come
