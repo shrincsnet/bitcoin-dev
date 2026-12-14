@@ -104,6 +104,44 @@ BOOST_AUTO_TEST_CASE(script_vectors)
     BOOST_CHECK_GE(ecc, 20U);
 }
 
+// A SHRINCS signature item one byte too long, before its hash type (FND-020996 of shrincs.review): the valid
+// stateful (548-byte) and stateless (5777-byte) spends of the vectors, with one more byte in the signature. The
+// 549-byte signature is within the stateful size range the interpreter checks first, so the SHRINCS verifier
+// rejects it; the 5778-byte one fails the size check itself. Both items stay under the 6000-byte element limit.
+BOOST_AUTO_TEST_CASE(shrincs_signature_one_byte_too_long)
+{
+    const UniValue vectors{read_json(json_tests::p2mr_script_vectors)};
+    const std::vector<std::pair<std::string, ScriptError>> cases{
+        {"SHRINCS, stateful", SCRIPT_ERR_SHRINCS_SIG},
+        {"SHRINCS, stateless", SCRIPT_ERR_P2MR_SIG_SIZE},
+    };
+    for (const auto& [name, longer_error] : cases) {
+        const UniValue* vec{nullptr};
+        for (const UniValue& v : vectors.getValues()) {
+            if (v["comment"].get_str() == name) vec = &v;
+        }
+        BOOST_REQUIRE_MESSAGE(vec, name);
+        CMutableTransaction mtx;
+        BOOST_REQUIRE(DecodeHexTx(mtx, (*vec)["tx"].get_str()));
+        CTxOut prevout;
+        SpanReader{ParseHex((*vec)["prevout"].get_str())} >> prevout;
+        const auto flags{CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR};
+        BOOST_REQUIRE_MESSAGE(!ScriptResult(CTransaction{mtx}, prevout, flags), name);
+
+        auto& sig{mtx.vin[0].scriptWitness.stack.at(0)};
+        const size_t size{sig.size()};
+        BOOST_CHECK(size == shrincs::STATEFUL_SIGNATURE_SIZE_MIN + 1 || size == shrincs::STATELESS_SIGNATURE_SIZE + 1);
+        const unsigned char hashtype{sig.back()};
+        BOOST_CHECK(hashtype != SIGHASH_DEFAULT);
+        // One more byte before the hash type, which stays the last byte.
+        sig.insert(sig.end() - 1, 0x00);
+        BOOST_CHECK_EQUAL(sig.size(), size + 1);
+        BOOST_CHECK_EQUAL(sig.back(), hashtype);
+        BOOST_CHECK_MESSAGE(ScriptResult(CTransaction{mtx}, prevout, flags) == ScriptErrorString(longer_error), name);
+        BOOST_CHECK_MESSAGE(ScriptResult(CTransaction{mtx}, prevout, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR) == ScriptErrorString(longer_error), name);
+    }
+}
+
 // The vectors for other implementations of the key types with a secp256k1 part. They come
 // from contrib/p2mr/gen_hybrid_secp256k1_vectors.py: run it to make them again.
 BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
