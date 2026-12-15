@@ -4,6 +4,7 @@
 
 #include <addresstype.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <core_io.h>
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
@@ -30,6 +31,8 @@
 
 #include <optional>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(p2mr_tests, BasicTestingSetup)
@@ -284,6 +287,97 @@ BOOST_AUTO_TEST_CASE(tripwire)
     // The marker of a tripped Tripwire is an outpoint of no transaction.
     BOOST_CHECK_EQUAL(GetP2MRTripwireMarker().n, 0U);
     BOOST_CHECK(!GetP2MRTripwireMarker().hash.IsNull());
+}
+
+namespace {
+/** Whether IsWitnessStandard accepts a spend of an output with this script and this witness. */
+bool WitnessStandard(const CScript& spent_script, std::vector<std::vector<unsigned char>> stack)
+{
+    CCoinsViewCache view{&CoinsViewEmpty::Get()};
+    CMutableTransaction mtx;
+    mtx.vin.resize(1);
+    mtx.vin[0].prevout = COutPoint{Txid::FromUint256(uint256::ONE), 0};
+    mtx.vin[0].scriptWitness.stack = std::move(stack);
+    view.AddCoin(mtx.vin[0].prevout, Coin{CTxOut{1000, spent_script}, /*nHeightIn=*/1, /*fCoinBaseIn=*/false}, /*possible_overwrite=*/false);
+    return IsWitnessStandard(CTransaction{mtx}, view);
+}
+} // namespace
+
+/** The P2MR rules of IsWitnessStandard. They read only the shape of the witness; the commitment
+ *  and the script are checked elsewhere. */
+BOOST_AUTO_TEST_CASE(witness_standard)
+{
+    const CScript p2mr{CScript{} << OP_2 << std::vector<unsigned char>(WITNESS_V2_P2MR_SIZE, 1)};
+    const std::vector<unsigned char> script{OP_TRUE}, annex{ANNEX_TAG};
+    const std::vector<unsigned char> pqc{P2MR_LEAF_PQC | 1}, ecc{P2MR_LEAF_ECC | 1};
+    BOOST_CHECK(WitnessStandard(p2mr, {script, pqc}));
+    BOOST_CHECK(WitnessStandard(p2mr, {{}, script, pqc}));
+    // An annex is not standard, also when the spend has no script inputs.
+    BOOST_CHECK(!WitnessStandard(p2mr, {script, pqc, annex}));
+    BOOST_CHECK(!WitnessStandard(p2mr, {{}, script, pqc, annex}));
+    // Nor is an empty control block.
+    BOOST_CHECK(!WitnessStandard(p2mr, {script, {}}));
+    // In the ECC leaf version each script input is limited to 197 bytes, but not the script or the
+    // control block. The PQC leaf version has no such limit.
+    const std::vector<unsigned char> item197(MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE, 1), item198(MAX_STANDARD_P2MR_ECC_STACK_ITEM_SIZE + 1, 1);
+    BOOST_CHECK(WitnessStandard(p2mr, {item197, item197, script, ecc}));
+    BOOST_CHECK(!WitnessStandard(p2mr, {item197, item198, script, ecc}));
+    BOOST_CHECK(WitnessStandard(p2mr, {item198, script, pqc}));
+    std::vector<unsigned char> deep_ecc(P2MR_CONTROL_BASE_SIZE + 7 * TAPROOT_CONTROL_NODE_SIZE, 1);
+    deep_ecc[0] = P2MR_LEAF_ECC | 1;
+    BOOST_CHECK(WitnessStandard(p2mr, {item197, item198, deep_ecc}));
+}
+
+/** In a spend through a leaf of version 0xc0, of Taproot or of P2MR, each script input is limited to
+ *  MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE bytes, or to MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE if
+ *  the script holds any of OP_CHECKSHRINCS* as an opcode (HashCover). */
+BOOST_AUTO_TEST_CASE(tapscript_stack_item_limit)
+{
+    const auto item{[](size_t size) { return std::vector<unsigned char>(size, 1); }};
+    const size_t limit{MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE}, shrincs_limit{MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE};
+    const std::vector<unsigned char> key(SHRINCS_TAPSCRIPT_PUBKEY_SIZE, 2);
+    // A script of more than 80 bytes, and one with the bytes of OP_CHECKSHRINCS* only inside a push.
+    const CScript plain{CScript{} << key << OP_DROP << key << OP_DROP << OP_TRUE};
+    const CScript pushed{CScript{} << std::vector<unsigned char>{OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY, OP_CHECKSHRINCSADD} << OP_DROP << OP_TRUE};
+    std::vector<unsigned char> taproot_control(TAPROOT_CONTROL_BASE_SIZE, 1), p2mr_control(P2MR_CONTROL_BASE_SIZE + 3 * TAPROOT_CONTROL_NODE_SIZE, 1);
+    taproot_control[0] = TAPROOT_LEAF_TAPSCRIPT;
+    p2mr_control[0] = TAPROOT_LEAF_TAPSCRIPT | 1;
+    const std::vector<std::tuple<std::string, CScript, std::vector<unsigned char>>> spends{
+        {"Taproot", CScript{} << OP_1 << std::vector<unsigned char>(WITNESS_V1_TAPROOT_SIZE, 1), taproot_control},
+        {"P2MR", CScript{} << OP_2 << std::vector<unsigned char>(WITNESS_V2_P2MR_SIZE, 1), p2mr_control},
+    };
+    for (const auto& [name, spent_script, control] : spends) {
+        BOOST_CHECK_MESSAGE(WitnessStandard(spent_script, {item(limit), item(limit), ToByteVector(plain), control}), name);
+        BOOST_CHECK_MESSAGE(!WitnessStandard(spent_script, {item(limit), item(limit + 1), ToByteVector(plain), control}), name);
+        BOOST_CHECK_MESSAGE(!WitnessStandard(spent_script, {item(limit), item(limit + 1), ToByteVector(pushed), control}), name);
+        // Each of the three opcodes, after other opcodes, lifts the limit.
+        for (const opcodetype op : {OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY, OP_CHECKSHRINCSADD}) {
+            const CScript script{CScript{} << OP_TRUE << OP_DROP << key << op};
+            const std::string context{name + ", " + GetOpName(op)};
+            BOOST_CHECK_MESSAGE(WitnessStandard(spent_script, {item(limit), item(shrincs_limit), ToByteVector(script), control}), context);
+            BOOST_CHECK_MESSAGE(!WitnessStandard(spent_script, {item(limit), item(shrincs_limit + 1), ToByteVector(script), control}), context);
+        }
+    }
+}
+
+/** MaySpendP2MREccLeaf looks at every input: a spend through the ECC leaf version is found after an
+ *  input of any other kind. */
+BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf_every_input)
+{
+    const std::vector<std::pair<std::string, std::vector<std::vector<unsigned char>>>> firsts{
+        {"no witness", {}},
+        {"one stack item, as in a Taproot key path spend", {std::vector<unsigned char>(64, 1)}},
+        {"a last stack item of 71 bytes, the size of a 2-of-2 multisig script", {{}, std::vector<unsigned char>(71, 1)}},
+        {"a spend through the PQC leaf version", {{}, {P2MR_LEAF_PQC | 1}}},
+    };
+    for (const auto& [name, first] : firsts) {
+        CMutableTransaction mtx;
+        mtx.vin.resize(2);
+        mtx.vin[0].scriptWitness.stack = first;
+        BOOST_CHECK_MESSAGE(!MaySpendP2MREccLeaf(CTransaction{mtx}), name);
+        mtx.vin[1].scriptWitness.stack = {{}, {P2MR_LEAF_ECC | 1}};
+        BOOST_CHECK_MESSAGE(MaySpendP2MREccLeaf(CTransaction{mtx}), name);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
