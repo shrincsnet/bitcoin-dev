@@ -1214,5 +1214,21 @@
 "error": "Witness program hash mismatch",
 "standard_error": "Witness program hash mismatch",
 "ecc": false
+},
+{
+"comment": "SHRINCS key that is too long, empty signature",
+"tx": "02000000000101001b0432e423c6be8ad3e85eb8a1de107b055edf60db9061cdb9c20042327daa0100000000fdffffff0180380100000000002251202913b252fe537830f843bfdc5fa7d20ba48639a87c86ff837b92d083c55ad7c1030035320162799fec8d04cb9b17c48e8eae9126586705fd0fee404b4bd2dbc6b2deb3cee2f8aed6a5777e74467d2894dba92adb5e00ac9121c3d18e9a25af93023394fc955b4656dda573a3f7cec4205cc95252c1a875bd110400000000",
+"prevout": "a0860100000000002252201e974d5ad1e6b0a5cafbe274419e812f579ff0f0f774658a742833d641b0cf5f",
+"error": "Public key of a known type has the wrong size",
+"standard_error": "Public key of a known type has the wrong size",
+"ecc": false
+},
+{
+"comment": "hybrid key that is too short, empty signature",
+"tx": "02000000000101001b0432e423c6be8ad3e85eb8a1de107b055edf60db9061cdb9c20042327daa0200000000fdffffff0180380100000000002251202913b252fe537830f843bfdc5fa7d20ba48639a87c86ff837b92d083c55ad7c10300764c7203f37c79c839d9fcb3120fd06e006a7be906e81ce070499ba3c446068343cbe90a1e9ecc581fea5a6b1aea72672583326a0169c5ae8b7ec175c8b7242935c685b46be75530ab439a7087cdd218bd0c9ca2b69151164d4406a4432d25bb0d8cdf91452518a8f9848946f8bb25e55bb7d171e9ac9121c31a04243658459e0a01ebe034fb29e24b37cfaf46db07ca4ff9753e16bbeb9cbc00000000",
+"prevout": "a0860100000000002252201e974d5ad1e6b0a5cafbe274419e812f579ff0f0f774658a742833d641b0cf5f",
+"error": "Public key of a known type has the wrong size",
+"standard_error": "Public key of a known type has the wrong size",
+"ecc": false
 }
 ]

@@ -264,6 +264,13 @@ class P2MRTest(BitcoinTestFramework):
         ])
         # A tree of depth zero: anyone can spend it.
         self.single = p2mr_construct([("only", CScript([k_shrincs1, OP_CHECKSIG]), pqc)])
+        # SHRINCS and hybrid keys that are one byte off in the direction that the tree above
+        # does not have. They are in a tree of their own, funded on its own, so that the
+        # spends of the tree above, which are test vectors, stay as they are.
+        self.key_sizes = p2mr_construct([
+            ("pqc_long_shrincs_key", CScript([k_shrincs1 + b"\x00", OP_CHECKSIG, OP_NOT]), pqc),
+            ("pqc_short_hybrid_key", CScript([k_hybrid[:-1], OP_CHECKSIG, OP_NOT]), pqc),
+        ])
 
     def make_cases(self):
         s1, s2 = self.shrincs1, self.shrincs2
@@ -481,6 +488,13 @@ class P2MRTest(BitcoinTestFramework):
         ]
         return cases
 
+    def make_key_size_cases(self):
+        """Cases that spend self.key_sizes."""
+        return [
+            Case("SHRINCS key that is too long, empty signature", "pqc_long_shrincs_key", lambda s: [b""], ERR_PUBKEY_SIZE),
+            Case("hybrid key that is too short, empty signature", "pqc_short_hybrid_key", lambda s: [b""], ERR_PUBKEY_SIZE),
+        ]
+
     def test_before_activation(self):
         node = self.nodes[0]
         self.log.info("Before activation, anyone can spend a witness v2 output, in a block only")
@@ -499,14 +513,16 @@ class P2MRTest(BitcoinTestFramework):
 
     def test_cases(self):
         node = self.nodes[0]
-        cases = self.make_cases()
-        self.log.info(f"Check {len(cases)} spends against the mempool and in blocks")
+        cases = [(case, self.tree) for case in self.make_cases()]
+        key_size_cases = [(case, self.key_sizes) for case in self.make_key_size_cases()]
+        self.log.info(f"Check {len(cases) + len(key_size_cases)} spends against the mempool and in blocks")
         funded = self.fund([self.tree.scriptPubKey] * len(cases))
+        funded += self.fund([self.key_sizes.scriptPubKey] * len(key_size_cases))
         self.confirm()
         vectors = []
         valid = []
-        for case, (outpoint, spent) in zip(cases, funded):
-            leaf = self.tree.leaves[case.leaf]
+        for (case, tree), (outpoint, spent) in zip(cases + key_size_cases, funded):
+            leaf = tree.leaves[case.leaf]
             tx = self.spend(outpoint, spent, leaf, case)
             tx_hex = tx.serialize().hex()
             self.log.debug(f"{case.name}: {len(tx_hex) // 2} bytes")
