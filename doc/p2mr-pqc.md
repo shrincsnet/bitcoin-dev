@@ -405,7 +405,13 @@ not offered.
   to a portable 128-bit type and is slower still.
 - Once the Tripwire is tripped, `gettxoutsetinfo` counts its marker coin, and the
   coinstats index, which does not, disagrees with it by that one coin.
-- The fuzz targets and benchmarks do not cover the new code.
+- One fuzz target, `p2mr_script_path`, checks generated one-input P2MR spends
+  against a model of the rules: the commitment, leaf versions, a subset of
+  opcodes, limits, validation weight, and signature sizes and hash types, with
+  the validity of signatures simulated. No fuzz target covers the SHRINCS or
+  P-521 verifiers on their own, `OP_CHECKSHRINCS*` in witness v1 tapscript, the
+  Tripwire's block rules or the content of the signature message, and no
+  benchmark covers the new code.
 
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
 [hashcover]: https://hashcover.org/
