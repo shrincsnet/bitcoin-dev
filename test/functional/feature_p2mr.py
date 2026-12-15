@@ -596,6 +596,7 @@ class P2MRTest(BitcoinTestFramework):
             assert_equal(n.getp2mrtripwireinfo()["tripped"], True)
             assert_equal(n.getp2mrtripwireinfo()["height"], trip_height)
         assert_equal(self.nodes[2].getp2mrtripwireinfo()["tripped"], False)
+        assert "P2MR_ECC_DISABLED" not in node.getdeploymentinfo(trip_hash)["script_flags"]
         # Two inputs are spent, two outputs and the block's coinbase are made, and the marker is added.
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
 
@@ -617,12 +618,16 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(hybrid3_tx.serialize().hex())
         self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx])
         assert_equal(node.getrawmempool(), [])
+        assert "P2MR_ECC_DISABLED" in node.getdeploymentinfo()["script_flags"]
+        assert "P2MR_ECC_DISABLED" not in node.getdeploymentinfo(trip_hash)["script_flags"]
+        assert "P2MR_ECC_DISABLED" not in self.nodes[2].getdeploymentinfo()["script_flags"]
 
         self.log.info("The Tripwire state survives a restart")
         self.restart_node(0)
         self.connect_nodes(0, 1)
         self.connect_nodes(0, 2)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
+        assert "P2MR_ECC_DISABLED" in node.getdeploymentinfo()["script_flags"]
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
 
         self.log.info("A reorganization of the tripping block undoes it")
@@ -630,11 +635,13 @@ class P2MRTest(BitcoinTestFramework):
         node.invalidateblock(trip_hash)
         assert_equal(node.getblockcount(), trip_height - 1)
         assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
+        assert "P2MR_ECC_DISABLED" not in node.getdeploymentinfo()["script_flags"]
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
         assert_equal(node.testmempoolaccept([later.serialize().hex()])[0]["allowed"], True)
         node.reconsiderblock(trip_hash)
         assert_equal(node.getbestblockhash(), tip)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
+        assert "P2MR_ECC_DISABLED" in node.getdeploymentinfo()["script_flags"]
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
 
         self.log.info("A node that does not enforce P2MR follows the chain")

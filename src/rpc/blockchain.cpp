@@ -1570,9 +1570,9 @@ RPCMethod getdeploymentinfo()
         RPCExamples{ HelpExampleCli("getdeploymentinfo", "") + HelpExampleRpc("getdeploymentinfo", "") },
         [](const RPCMethod& self, const JSONRPCRequest& request) -> UniValue
         {
-            const ChainstateManager& chainman = EnsureAnyChainman(request.context);
+            ChainstateManager& chainman = EnsureAnyChainman(request.context);
             LOCK(cs_main);
-            const Chainstate& active_chainstate = chainman.ActiveChainstate();
+            Chainstate& active_chainstate = chainman.ActiveChainstate();
 
             const CBlockIndex* blockindex;
             if (request.params[0].isNull()) {
@@ -1589,7 +1589,14 @@ RPCMethod getdeploymentinfo()
             deploymentinfo.pushKV("hash", blockindex->GetBlockHash().ToString());
             deploymentinfo.pushKV("height", blockindex->nHeight);
             {
-                const auto flagnames = GetScriptFlagNames(GetBlockScriptFlags(*blockindex, chainman));
+                script_verify_flags flags{GetBlockScriptFlags(*blockindex, chainman)};
+                if ((flags & SCRIPT_VERIFY_P2MR) && active_chainstate.m_chain.Contains(blockindex)) {
+                    const Coin& marker{active_chainstate.CoinsTip().AccessCoin(GetP2MRTripwireMarker())};
+                    if (!marker.IsSpent() && blockindex->nHeight > static_cast<int>(marker.nHeight)) {
+                        flags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
+                    }
+                }
+                const auto flagnames = GetScriptFlagNames(flags);
                 UniValue uv_flagnames(UniValue::VARR);
                 uv_flagnames.push_backV(flagnames.begin(), flagnames.end());
                 deploymentinfo.pushKV("script_flags", uv_flagnames);
