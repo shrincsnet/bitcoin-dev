@@ -1137,9 +1137,12 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     // The P2MR rules are not part of the standard flags, as they are not deployed on
     // every network. Where they are not active, spends of witness v2 outputs are rejected
     // by SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM.
-    script_verify_flags scriptVerifyFlags{STANDARD_SCRIPT_VERIFY_FLAGS | (GetBlockScriptFlags(*m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman) & P2MR_SCRIPT_VERIFY_FLAGS)};
-    if ((scriptVerifyFlags & SCRIPT_VERIFY_P2MR) && IsP2MRTripwireTripped(m_active_chainstate.CoinsTip())) {
-        scriptVerifyFlags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
+    script_verify_flags scriptVerifyFlags{STANDARD_SCRIPT_VERIFY_FLAGS};
+    if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_P2MR)) {
+        scriptVerifyFlags |= SCRIPT_VERIFY_P2MR;
+        if (IsP2MRTripwireTripped(m_active_chainstate.CoinsTip())) {
+            scriptVerifyFlags |= SCRIPT_VERIFY_P2MR_ECC_DISABLED;
+        }
     }
     // HashCover's rules apply to the mempool once they apply to the next block.
     if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
