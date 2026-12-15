@@ -160,17 +160,38 @@ class RESTTest (BitcoinTestFramework):
 
         self.log.info("Query the TXOs using the /getutxos URI with a binary response")
 
-        bin_request = b'\x01\x02'
-        for txid, n in [spending, spent]:
-            bin_request += bytes.fromhex(txid)
-            bin_request += n.to_bytes(4, 'little')
+        def getutxos_request(outpoints, check_mempool):
+            # BIP 64: a flag, then a vector of outpoints, each a txid in internal byte order and an index.
+            request = bytes([check_mempool, len(outpoints)])
+            for txid, n in outpoints:
+                request += bytes.fromhex(txid)[::-1]
+                request += n.to_bytes(4, 'little')
+            return request
 
+        def check_getutxos_response(response, bitmap, num_utxos):
+            chain_height = int.from_bytes(response[0:4], 'little')
+            response_hash = response[4:36][::-1].hex()
+            assert_equal(bb_hash, response_hash)  # check if getutxo's chaintip during calculation was fine
+            assert_equal(chain_height, 201)  # chain height must be 201 (pre-mined chain [200] + generated block [1])
+            # The bitmap, as a byte vector, and the number of unspent outputs that follow.
+            assert_equal(response[36], len(bitmap))
+            assert_equal(response[37:37 + len(bitmap)], bitmap)
+            assert_equal(response[37 + len(bitmap)], num_utxos)
+
+        for check_mempool in [1, 0]:
+            bin_request = getutxos_request([spending, spent], check_mempool)
+            bin_response = self.test_rest_request("/getutxos", http_method='POST', req_type=ReqType.BIN, body=bin_request, ret_type=RetType.BYTES)
+            check_getutxos_response(bin_response, bitmap=b'\x01', num_utxos=1)
+
+            self.log.info("Query the TXOs using the /getutxos URI with a hex request and response")
+            hex_response = self.test_rest_request("/getutxos", http_method='POST', req_type=ReqType.HEX, body=bin_request.hex(), ret_type=RetType.BYTES)
+            assert_equal(bytes.fromhex(hex_response.decode().rstrip()), bin_response)
+
+        self.log.info("Query seven TXOs with a binary request of more than 252 bytes")
+        bin_request = getutxos_request([spending] * 6 + [spent], 0)
+        assert_greater_than(len(bin_request), 252)
         bin_response = self.test_rest_request("/getutxos", http_method='POST', req_type=ReqType.BIN, body=bin_request, ret_type=RetType.BYTES)
-        chain_height = int.from_bytes(bin_response[0:4], 'little')
-        response_hash = bin_response[4:36][::-1].hex()
-
-        assert_equal(bb_hash, response_hash)  # check if getutxo's chaintip during calculation was fine
-        assert_equal(chain_height, 201)  # chain height must be 201 (pre-mined chain [200] + generated block [1])
+        check_getutxos_response(bin_response, bitmap=b'\x3f', num_utxos=6)
 
         self.log.info("Test the /getutxos URI with and without /checkmempool")
         # Create a transaction, check that it's found with /checkmempool, but
