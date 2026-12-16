@@ -302,28 +302,38 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DUP << OP_EQUAL, P2MR_LEAF_PQC, {large}, sibling, on), SCRIPT_ERR_OK);
 }
 
-/** SHRINCSnet activates HashCover at height 1850. No other network does, unless told to. */
+/** SHRINCSnet activates P2MR and HashCover at fixed heights. No other network does, unless told to. */
 BOOST_AUTO_TEST_CASE(activation_height)
 {
     constexpr int NEVER{std::numeric_limits<int>::max()};
+    BOOST_CHECK_EQUAL(SHRINCSNET_P2MR_HEIGHT, 1);
     BOOST_CHECK_EQUAL(SHRINCSNET_HASHCOVER_HEIGHT, 1850);
     BOOST_CHECK_EQUAL(HexStr(SHRINCSNET_SIGNET_CHALLENGE), "512103e315631984f5d5cbe7e95fe0cf05e9807e90a951c63fa4c01935e59286fb612551ae");
 
     CChainParams::SigNetOptions shrincsnet;
     shrincsnet.challenge = SHRINCSNET_SIGNET_CHALLENGE;
     const auto params{CChainParams::SigNet(shrincsnet)};
+    BOOST_CHECK_EQUAL(params->GetConsensus().P2MRHeight, 1);
+    BOOST_CHECK_EQUAL(params->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_P2MR), 1);
     BOOST_CHECK_EQUAL(params->GetConsensus().HashCoverHeight, 1850);
     BOOST_CHECK_EQUAL(params->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_HASHCOVER), 1850);
 
-    // -testactivationheight still moves it, on SHRINCSnet as anywhere.
+    // -testactivationheight still moves them, on SHRINCSnet as anywhere.
+    shrincsnet.dep_opts.activation_heights[Consensus::DEPLOYMENT_P2MR] = 500;
     shrincsnet.dep_opts.activation_heights[Consensus::DEPLOYMENT_HASHCOVER] = 2000;
-    BOOST_CHECK_EQUAL(CChainParams::SigNet(shrincsnet)->GetConsensus().HashCoverHeight, 2000);
+    const auto overridden{CChainParams::SigNet(shrincsnet)};
+    BOOST_CHECK_EQUAL(overridden->GetConsensus().P2MRHeight, 500);
+    BOOST_CHECK_EQUAL(overridden->GetConsensus().HashCoverHeight, 2000);
 
     CChainParams::SigNetOptions other;
     other.challenge = std::vector<uint8_t>{OP_TRUE};
+    BOOST_CHECK_EQUAL(CChainParams::SigNet(other)->GetConsensus().P2MRHeight, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::SigNet(other)->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::SigNet()->GetConsensus().P2MRHeight, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::SigNet()->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::Main()->GetConsensus().P2MRHeight, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::Main()->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::RegTest(CChainParams::RegTestOptions{})->GetConsensus().P2MRHeight, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::RegTest(CChainParams::RegTestOptions{})->GetConsensus().HashCoverHeight, NEVER);
 }
 

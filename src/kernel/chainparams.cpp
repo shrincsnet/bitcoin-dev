@@ -474,6 +474,7 @@ public:
     explicit SigNetParams(const SigNetOptions& options)
     {
         std::vector<uint8_t> bin;
+        bool is_shrincsnet{false};
         vFixedSeeds.clear();
         vSeeds.clear();
 
@@ -506,10 +507,11 @@ public:
             };
             LogInfo("Signet with challenge %s", HexStr(bin));
             if (bin == SHRINCSNET_SIGNET_CHALLENGE) {
-                // SHRINCSnet activates HashCover (OP_CHECKSHRINCS*, bip-checkshrincs) at a fixed
-                // height, whatever the configuration says. -testactivationheight can still move it.
+                // SHRINCSnet activates P2MR and HashCover (OP_CHECKSHRINCS*, bip-checkshrincs)
+                // at fixed heights, whatever the configuration says. -testactivationheight can still move them.
+                is_shrincsnet = true;
+                consensus.P2MRHeight = SHRINCSNET_P2MR_HEIGHT;
                 consensus.HashCoverHeight = SHRINCSNET_HASHCOVER_HEIGHT;
-                LogInfo("SHRINCSnet: HashCover (OP_CHECKSHRINCS*) is active from height %d", SHRINCSNET_HASHCOVER_HEIGHT);
             }
         }
 
@@ -542,6 +544,10 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
         ApplyDeploymentOptions(options.dep_opts);
+        if (is_shrincsnet) {
+            LogInfo("SHRINCSnet: P2MR is active from height %d, HashCover (OP_CHECKSHRINCS*) from height %d",
+                    consensus.P2MRHeight, consensus.HashCoverHeight);
+        }
 
         // message start is defined as the first 4 bytes of the sha256d of the block script
         HashWriter h{};
