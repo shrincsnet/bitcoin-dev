@@ -676,4 +676,10 @@ BOOST_AUTO_TEST_CASE(rpc_arg_helper)
     CheckRpc(params, UniValue{JSON(R"([5, "hello", 4, "test", true, 1.23, "world"])")}, check_positional);
 }
 
+BOOST_FIXTURE_TEST_CASE(rpc_getdeploymentinfo_help_height_zero, RPCTestingSetup)
+{
+    const std::string help = CallRPC("help getdeploymentinfo").get_str();
+    BOOST_CHECK(help.find("buried deployments configured at height 0") != std::string::npos);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

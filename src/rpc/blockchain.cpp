@@ -1551,7 +1551,7 @@ RPCMethod getdeploymentinfo()
 {
     return RPCMethod{"getdeploymentinfo",
         "Returns an object containing various state info regarding deployments of consensus changes.\n"
-        "Consensus changes for which the new rules are enforced from genesis are not listed in \"deployments\".",
+        "Consensus changes enforced from genesis by chain parameters are not listed in \"deployments\", whereas buried deployments configured at height 0 (such as via -testactivationheight) are still listed.",
         {
             {"blockhash", RPCArg::Type::STR_HEX, RPCArg::DefaultHint{"hash of current chain tip"}, "The block hash at which to query deployment state"},
         },
