@@ -6,6 +6,7 @@
 #define BITCOIN_WALLET_FEEBUMPER_H
 
 #include <consensus/consensus.h>
+#include <policy/policy.h>
 #include <script/interpreter.h>
 #include <primitives/transaction.h>
 
@@ -77,6 +78,8 @@ struct SignatureWeights
 private:
     int m_sigs_count{0};
     int64_t m_sigs_weight{0};
+    int m_shrincs_sigs_count{0};
+    int64_t m_shrincs_sigs_weight{0};
 
 public:
     void AddSigWeight(const size_t weight, const SigVersion sigversion)
@@ -98,10 +101,29 @@ public:
         }
     }
 
+    //! Record an observed SHRINCS tapscript signature size for max-weight headroom estimation.
+    void AddShrincsSigWeight(const size_t weight, const SigVersion sigversion)
+    {
+        switch (sigversion) {
+        case SigVersion::TAPSCRIPT:
+            m_shrincs_sigs_weight += weight;
+            m_shrincs_sigs_count++;
+            break;
+        case SigVersion::BASE:
+        case SigVersion::WITNESS_V0:
+        case SigVersion::TAPROOT:
+        case SigVersion::P2MR_PQC:
+        case SigVersion::P2MR_ECC:
+            assert(false);
+        }
+    }
+
     int64_t GetWeightDiffToMax() const
     {
         // Note: the witness scaling factor is already accounted for because the count is multiplied by it.
-        return (/* max signature size=*/ 72 * m_sigs_count) - m_sigs_weight;
+        const int64_t ecdsa_diff = (/* max signature size=*/ 72 * m_sigs_count) - m_sigs_weight;
+        const int64_t shrincs_diff = (static_cast<int64_t>(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE) * m_shrincs_sigs_count) - m_shrincs_sigs_weight;
+        return ecdsa_diff + shrincs_diff;
     }
 };
 
@@ -117,6 +139,15 @@ public:
     {
         if (m_checker.CheckECDSASignature(sig, pubkey, script, sigversion)) {
             m_weights.AddSigWeight(sig.size(), sigversion);
+            return true;
+        }
+        return false;
+    }
+
+    bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        if (m_checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror)) {
+            m_weights.AddShrincsSigWeight(sig.size(), sigversion);
             return true;
         }
         return false;
