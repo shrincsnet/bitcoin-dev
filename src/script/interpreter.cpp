@@ -411,20 +411,51 @@ static P2MRKeyType GetP2MRKeyType(SigVersion sigversion, const valtype& pubkey)
     return P2MRKeyType::UNKNOWN;
 }
 
+/** The validation weight of a check of a non-empty signature against a public key of a
+ *  known type of the P2MR leaf versions: the sum over the schemes the key holds. The
+ *  SHRINCS part is charged by the kind of signature its indicator byte names, as
+ *  OP_CHECKSHRINCS* does. The byte is read, not checked, where the SHRINCS signature
+ *  begins, after the ECC signatures: 255 is stateless, anything else stateful. A signature
+ *  too short to have one is charged as stateful; it fails the size check in
+ *  CheckP2MRSignature anyway. */
+static int64_t P2MRValidationWeight(SigVersion sigversion, const valtype& pubkey, const valtype& sig)
+{
+    if (sigversion == SigVersion::P2MR_ECC) {
+        return VALIDATION_WEIGHT_P521 + (pubkey.size() == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE ? VALIDATION_WEIGHT_PER_SIGOP_PASSED : 0);
+    }
+    assert(sigversion == SigVersion::P2MR_PQC);
+    int64_t weight{0};
+    size_t ecc_sig_size{0};
+    if (pubkey[0] == P2MR_PQC_KEY_HYBRID_SECP256K1) {
+        weight += VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+        ecc_sig_size += SECP256K1_SCHNORR_SIGNATURE_SIZE;
+    }
+    if (pubkey[0] != P2MR_PQC_KEY_SHRINCS) {
+        weight += VALIDATION_WEIGHT_P521;
+        ecc_sig_size += p521::SIGNATURE_SIZE;
+    }
+    // The last byte of the signature is its hash type.
+    const bool stateless{sig.size() > ecc_sig_size + 1 && sig[ecc_sig_size] == SHRINCS_STATELESS_INDICATOR};
+    return weight + (stateless ? VALIDATION_WEIGHT_SHRINCS_STATELESS : VALIDATION_WEIGHT_SHRINCS_STATEFUL);
+}
+
 static bool EvalChecksigP2MR(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptError* serror, bool& success)
 {
     /*
      *  The validation sequence is the one of EvalChecksigTapscript, and is consensus
-     *  critical in the same way. The differences are in the types of public keys, and in
-     *  that a public key of a known type with the wrong size fails the script, whether
-     *  or not the signature is empty.
+     *  critical in the same way. The differences are in the types of public keys, in what
+     *  a check costs (P2MRValidationWeight), and in that a public key of a known type with
+     *  the wrong size fails the script, whether or not the signature is empty.
      */
     success = !sig.empty();
     if (success) {
-        // Implement the sigops/witnesssize ratio test.
-        // Passing with an upgradable public key version is also counted.
+        // Implement the sigops/witnesssize ratio test, charging a check by the schemes of
+        // its key. Passing with an upgradable public key version is also counted, as a
+        // BIP 342 check is.
         assert(execdata.m_validation_weight_left_init);
-        execdata.m_validation_weight_left -= VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+        execdata.m_validation_weight_left -= !pubkey.empty() && GetP2MRKeyType(sigversion, pubkey) == P2MRKeyType::KNOWN
+            ? P2MRValidationWeight(sigversion, pubkey, sig)
+            : VALIDATION_WEIGHT_PER_SIGOP_PASSED;
         if (execdata.m_validation_weight_left < 0) {
             return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
         }

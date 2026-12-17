@@ -69,6 +69,12 @@ inline constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 inline constexpr uint8_t SHRINCS_STATELESS_INDICATOR{255};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATEFUL{75};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATELESS{750};
+// Validation weight of the P-521 part of a signature check in the P2MR leaf versions. A check
+// costs the sum over the schemes of its key: this, VALIDATION_WEIGHT_PER_SIGOP_PASSED for
+// secp256k1 and the SHRINCS constants above. P-521 costs some thirty times a BIP 340 check,
+// but the budget is the witness size plus VALIDATION_WEIGHT_OFFSET, and 200 is the most a
+// spend with one 132-byte signature per check can pay from it.
+inline constexpr int64_t VALIDATION_WEIGHT_P521{200};
 
 // Size of a SHRINCS public key in tapscript (bip-checkshrincs). OP_CHECKSHRINCS* treat keys of
 // other non-zero sizes as unknown types, as OP_CHECKSIG* does.

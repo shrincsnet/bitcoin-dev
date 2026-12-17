@@ -57,6 +57,7 @@ from test_framework.script import (
     OP_0,
     OP_1,
     OP_2,
+    OP_2DUP,
     OP_CHECKMULTISIG,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
@@ -102,6 +103,7 @@ ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty
 ERR_CHECKMULTISIG = "OP_CHECKMULTISIG(VERIFY) is not available in tapscript"
 ERR_ECC_DISABLED = "The ECC leaf version of P2MR is disabled"
 ERR_NULLFAIL = "Signature must be zero for failed CHECK(MULTI)SIG operation"
+ERR_VALIDATION_WEIGHT = "Too much signature validation relative to witness weight"
 
 NONSTD_PUBKEY = "Public key version reserved for soft-fork upgrades"
 NONSTD_LEAF_VERSION = "Taproot version reserved for soft-fork upgrades"
@@ -220,6 +222,14 @@ class P2MRTest(BitcoinTestFramework):
         e_hybrid2 = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey2, self.secp_pubkey2)
         e_hybrid_bad_secp = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey1, bad_secp)
         pqc, ecc = LEAF_VERSION_PQC, LEAF_VERSION_ECC
+        self.k_hybrid3 = k_hybrid3
+        self.k_shrincs1 = k_shrincs1
+
+        def checks(n):
+            """A script that checks the signature and the key on the stack n times: 2 bytes of
+            script per check, so the validation weight budget is almost all the witness size."""
+            return CScript([OP_2DUP, OP_CHECKSIGVERIFY] * (n - 1) + [OP_CHECKSIG])
+
         self.tree = p2mr_construct([
             ("pqc_shrincs", CScript([k_shrincs1, OP_CHECKSIG]), pqc),
             ("pqc_shrincs2", CScript([k_shrincs2, OP_CHECKSIG]), pqc),
@@ -259,6 +269,11 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
             ("ecc_drop", CScript([OP_DROP, OP_TRUE]), ecc),
             ("ecc_true", CScript([OP_TRUE]), ecc),
+            ("pqc_6_checks", checks(6), pqc),
+            ("pqc_7_checks", checks(7), pqc),
+            ("pqc_9_checks", checks(9), pqc),
+            ("pqc_3_checks", checks(3), pqc),
+            ("ecc_3_checks", checks(3), ecc),
             ("tapscript", CScript([OP_0]), 0xc0),
             ("unknown_leaf_version", CScript([OP_0]), 0xc6),
         ])
@@ -478,6 +493,18 @@ class P2MRTest(BitcoinTestFramework):
             Case("control block of a size that is not 1 + 32n", "pqc_shrincs", shrincs(), ERR_CONTROL_SIZE, control=lambda c: c + b"\x00"),
             Case("empty control block", "pqc_shrincs", shrincs(), ERR_CONTROL_SIZE, nonstandard=NONSTD_WITNESS, control=lambda c: b""),
             Case("other script than committed to", "pqc_shrincs", shrincs(), ERR_MISMATCH, script=lambda script: script + bytes([OP_1])),
+            # Validation weight: a check costs the sum over the schemes of its key, 50 for
+            # secp256k1, 200 for P-521, 750 for a stateless SHRINCS signature and 75 for a
+            # stateful one. The budget is the witness size plus 50, here about the size of the
+            # signature, the key and the control block, so checking one signature over and over
+            # runs out: the counts below fail or pass whatever the depth of the leaf.
+            Case("hybrid secp256k1, stateless: 6 checks of one signature cost 6000", "pqc_6_checks", lambda s: hybrid3(stateless=True)(s) + [self.k_hybrid3]),
+            Case("hybrid secp256k1, stateless: 7 checks of one signature cost 7000", "pqc_7_checks", lambda s: hybrid3(stateless=True)(s) + [self.k_hybrid3], ERR_VALIDATION_WEIGHT),
+            Case("hybrid secp256k1, stateful: 3 checks of one signature cost 975", "pqc_3_checks", lambda s: hybrid3()(s) + [self.k_hybrid3]),
+            Case("SHRINCS, stateless: 7 checks of one signature cost 5250", "pqc_7_checks", lambda s: shrincs(stateless=True)(s) + [self.k_shrincs1]),
+            Case("SHRINCS, stateless: 9 checks of one signature cost 6750", "pqc_9_checks", lambda s: shrincs(stateless=True)(s) + [self.k_shrincs1], ERR_VALIDATION_WEIGHT),
+            Case("P-521: 3 checks of one signature cost 600", "ecc_3_checks", lambda s: ecc()(s) + [self.p521_pubkey1], ERR_VALIDATION_WEIGHT, ecc=True),
+            Case("P-521+secp256k1: 3 checks of one signature cost 750", "ecc_3_checks", lambda s: ecc_hybrid()(s) + [ecc_hybrid_secp256k1_pubkey(self.p521_pubkey1, self.secp_pubkey1)], ERR_VALIDATION_WEIGHT, ecc=True),
         ]
         return cases
 

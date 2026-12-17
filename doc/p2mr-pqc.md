@@ -77,8 +77,10 @@ of HashCover (see below). Before it, it is among the undefined leaf versions.
 
 Both leaf versions are BIP 342 tapscript with different public keys: the same
 opcodes, `OP_SUCCESSx`, `OP_CHECKSIGADD`, no `OP_CHECKMULTISIG`, minimal
-`OP_IF`, and the same validation weight budget of 50 units per signature check
-with a non-empty signature. The signature message is that of BIP 342 (`ext_flag`
+`OP_IF`, and the same validation weight budget, the size of the witness plus 50.
+A signature check with a non-empty signature costs the sum of the costs of the
+schemes its key holds (see *Validation weight* below); a key of an unknown type
+costs 50, as in BIP 342. The signature message is that of BIP 342 (`ext_flag`
 1, with the tapleaf hash, which commits to the leaf version).
 
 ### The PQC leaf version (0xc2)
@@ -145,6 +147,21 @@ keys of all the stronger ones.
 Stack elements and pushes can be **6000 bytes** in this leaf version (520 in
 tapscript). The largest signature, a type `0x07` one with a stateless SHRINCS
 signature, is 5974 bytes.
+
+### Validation weight
+
+A check with a non-empty signature costs, for each scheme of its key: **50** for
+secp256k1, as in BIP 342; **200** for P-521; for SHRINCS, **750** when the
+signature's indicator byte is 255 (stateless) and **75** otherwise, as
+`OP_CHECKSHRINCS*` charges. The indicator is read where the SHRINCS signature
+begins, after the ECC signatures, before anything is checked. So a type `0x07`
+key with a stateless signature costs 1000 and a 66-byte key of the ECC leaf
+version 200. The budget is the size of the witness plus 50, as in BIP 342, and
+every script with one signature per check stays spendable: a 132-byte P-521
+signature alone brings 133 units and its 68-byte `<key> OP_CHECKSIG` 69 more.
+P-521 costs about thirty times a BIP 340 check (see *Limits*), and 200 is the
+most that budget can charge it. A script that checks one signature over and over
+is bounded by the witness size it pays for.
 
 ### The ECC leaf version (0xc4)
 
@@ -372,7 +389,7 @@ The design post does not settle these. The code picks one answer for each.
 | `key_version` | the key type in the PQC leaf version; 0 for 66-byte keys and `0x06` for 98-byte keys in the ECC one |
 | secp256k1 | only as the weakest part of a hybrid key, BIP 340 over the 32-byte message |
 | Element size limit in the PQC leaf version | 6000 bytes |
-| Validation weight | 50 per signature check, as in BIP 342, for every scheme |
+| Validation weight | per check, the sum over the key's schemes: 50 secp256k1, 200 P-521, 750 or 75 SHRINCS (stateless or stateful); 50 for an unknown key type |
 | Trees of a single leaf | anyone can spend, as in BIP 360 0.12; with HashCover, one of version `0xc0` runs, as in BIP 360 0.13.0 |
 | Tripwire trigger | a block spends an output with the Tripwire script |
 | When the ECC leaf version stops | from the block after the tripping one |
@@ -400,7 +417,9 @@ not offered.
   that figure, a block full of them (about 20,000) would take 15 to 20 seconds
   of CPU to check, spread over the script threads; this was not measured. SHRINCS takes about 0.1 ms (stateful) to 0.6 ms
   (stateless) with the portable SHA-256, less with SHA-NI. The validation weight
-  rule does not account for the difference.
+  rule charges SHRINCS by its kind but P-521 only 200 units, four times a BIP 340
+  check and well under its cost: the most a spend with one signature per check
+  can pay (see *Validation weight*).
 - Without `unsigned __int128` (32-bit targets, MSVC) the P-521 code falls back
   to a portable 128-bit type and is slower still.
 - Once the Tripwire is tripped, `gettxoutsetinfo` counts its marker coin, and the

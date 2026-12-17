@@ -292,6 +292,10 @@ inline constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + TAPROOT
  *    takes the keys of the stronger ones. All must be valid, and they are checked in
  *    that order.
  *  - Stack elements and pushes can be up to MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE bytes.
+ *  - A signature check with a non-empty signature costs validation weight by scheme: 50 for
+ *    secp256k1 as in BIP 342, VALIDATION_WEIGHT_P521 for P-521, and for SHRINCS the cost of
+ *    the kind of signature its indicator byte names, as OP_CHECKSHRINCS* charges. A key of an
+ *    unknown type costs 50. The ECC leaf version charges its schemes the same.
  */
 inline constexpr uint8_t P2MR_LEAF_PQC = 0xc2;
 inline constexpr uint8_t P2MR_PQC_KEY_SHRINCS = 0x01;
