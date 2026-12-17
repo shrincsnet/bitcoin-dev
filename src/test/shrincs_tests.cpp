@@ -53,7 +53,8 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, bad));
         }
         for (const size_t cut : {size_t{1}, size_t{16}, sig.size() - 1, sig.size()}) {
-            BOOST_CHECK(!shrincs::Verify(msg, std::span{sig}.first(sig.size() - cut), ctx, pubkey));
+            const std::vector<unsigned char> shorter{sig.begin(), sig.end() - cut};
+            BOOST_CHECK(!shrincs::Verify(msg, shorter, ctx, pubkey));
         }
         auto longer{sig};
         longer.push_back(0);
@@ -70,7 +71,8 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             other_ctx.back() ^= 1;
         }
         BOOST_CHECK(!shrincs::Verify(msg, sig, other_ctx, pubkey));
-        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, std::span{pubkey}.first(47)));
+        const std::vector<unsigned char> short_pubkey{pubkey.begin(), pubkey.begin() + 47};
+        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, short_pubkey));
     }
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(stateless, 2U);
