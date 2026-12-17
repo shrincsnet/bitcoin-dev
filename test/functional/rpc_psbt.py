@@ -1349,6 +1349,31 @@ class PSBTTest(BitcoinTestFramework):
         assert_equal(analyzed['inputs'][0]['is_final'], True)
         assert_equal(analyzed['next'], 'extractor')
 
+        # Verify analyzepsbt reports vsize and feerate for finalized and signed-unfinalized
+        # Taproot witness_utxo-only PSBTs (FND-042179).
+        tr_addr = self.nodes[1].getnewaddress("", "bech32m")
+        tr_utxo = self.create_outpoints(self.nodes[0], outputs=[{tr_addr: 1}])[0]
+        self.generate(self.nodes[0], 1)
+        tr_psbt = self.nodes[1].createpsbt([tr_utxo], {self.nodes[0].getnewaddress("", "bech32m"): Decimal("0.999")})
+        tr_processed = self.nodes[1].walletprocesspsbt(tr_psbt, sign=True, finalize=True)
+        tr_decoded = self.nodes[0].decodepsbt(tr_processed["psbt"])
+        assert "witness_utxo" in tr_decoded["inputs"][0]
+        assert "non_witness_utxo" not in tr_decoded["inputs"][0]
+        tr_vsize = self.nodes[0].decoderawtransaction(tr_processed["hex"])["vsize"]
+        tr_analyzed = self.nodes[0].analyzepsbt(tr_processed["psbt"])
+        assert_equal(tr_analyzed["inputs"][0]["is_final"], True)
+        assert_equal(tr_analyzed["next"], "extractor")
+        assert_equal(tr_analyzed["fee"], Decimal("0.001"))
+        assert_equal(tr_analyzed["estimated_vsize"], tr_vsize)
+        assert "estimated_feerate" in tr_analyzed
+
+        tr_unfinal = self.nodes[1].walletprocesspsbt(tr_psbt, sign=True, finalize=False)["psbt"]
+        tr_unfinal_analyzed = self.nodes[0].analyzepsbt(tr_unfinal)
+        assert_equal(tr_unfinal_analyzed["inputs"][0]["is_final"], False)
+        assert_equal(tr_unfinal_analyzed["next"], "finalizer")
+        assert_equal(tr_unfinal_analyzed["estimated_vsize"], tr_vsize)
+        assert "estimated_feerate" in tr_unfinal_analyzed
+
         self.log.info("PSBT spending unspendable outputs should have error message and Creator as next")
         analysis = self.nodes[0].analyzepsbt('cHNidP8BAJoCAAAAAljoeiG1ba8MI76OcHBFbDNvfLqlyHV5JPVFiHuyq911AAAAAAD/////g40EJ9DsZQpoqka7CwmK6kQiwHGyyng1Kgd5WdB86h0BAAAAAP////8CcKrwCAAAAAAWAEHYXCtx0AYLCcmIauuBXlCZHdoSTQDh9QUAAAAAFv8/wADXYP/7//////8JxOh0LR2HAI8AAAAAAAEBIADC6wsAAAAAF2oUt/X69ELjeX2nTof+fZ10l+OyAokDAQcJAwEHEAABAACAAAEBIADC6wsAAAAAF2oUt/X69ELjeX2nTof+fZ10l+OyAokDAQcJAwEHENkMak8AAAAA')
         assert_equal(analysis['next'], 'creator')

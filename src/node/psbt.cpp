@@ -131,16 +131,19 @@ PSBTAnalysis AnalyzePSBT(PartiallySignedTransaction psbtx)
             PSBTInput& input = psbtx.inputs[i];
             Coin newcoin;
 
-            const auto sign_result = SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, /*options=*/{});
-            if (!sign_result.has_value() || !input.GetUTXO(newcoin.out)) {
+            if (!result.inputs[i].is_final && !PSBTInputSignedAndVerified(psbtx, i, &txdata) &&
+                !SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, nullptr, /*options=*/{}).has_value()) {
                 success = false;
                 break;
-            } else {
-                mtx.vin[i].scriptSig = input.final_script_sig;
-                mtx.vin[i].scriptWitness = input.final_script_witness;
-                newcoin.nHeight = 1;
-                view.AddCoin(input.GetOutPoint(), std::move(newcoin), true);
             }
+            if (!input.GetUTXO(newcoin.out)) {
+                success = false;
+                break;
+            }
+            mtx.vin[i].scriptSig = input.final_script_sig;
+            mtx.vin[i].scriptWitness = input.final_script_witness;
+            newcoin.nHeight = 1;
+            view.AddCoin(input.GetOutPoint(), std::move(newcoin), true);
         }
 
         if (success) {
