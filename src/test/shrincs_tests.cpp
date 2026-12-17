@@ -26,17 +26,29 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
     const UniValue vectors{read_json(json_tests::shrincs_vectors)};
     size_t valid{0}, stateless{0};
     for (const UniValue& vec : vectors.getValues()) {
-        const auto pubkey{ParseHex(vec["pubkey"].get_str())};
-        const auto msg{ParseHex(vec["msg"].get_str())};
-        const auto ctx{ParseHex(vec["ctx"].get_str())};
-        const auto sig{ParseHex(vec["sig"].get_str())};
+        // A field that is not valid hex is a broken fixture, not a test result: stop here
+        // rather than verify an empty vector in its place.
+        const auto field{[&vec](const char* name) {
+            const auto bytes{TryParseHex<unsigned char>(vec[name].get_str())};
+            BOOST_REQUIRE_MESSAGE(bytes, vec["comment"].get_str() << ": " << name << " is not valid hex");
+            return *bytes;
+        }};
+        const auto pubkey{field("pubkey")};
+        const auto msg{field("msg")};
+        const auto ctx{field("ctx")};
+        const auto sig{field("sig")};
         const bool expected{vec["valid"].get_bool()};
         BOOST_CHECK_MESSAGE(shrincs::Verify(msg, sig, ctx, pubkey) == expected, vec["comment"].get_str());
         if (!expected) continue;
         ++valid;
         stateless += sig.size() == shrincs::STATELESS_SIGNATURE_SIZE;
-        BOOST_CHECK(sig.size() == shrincs::STATELESS_SIGNATURE_SIZE ||
-                    (sig.size() >= shrincs::STATEFUL_SIGNATURE_SIZE_MIN && sig.size() <= shrincs::STATEFUL_SIGNATURE_SIZE_MAX));
+        // The checks below shorten the signature and the key, so a valid row must have the
+        // sizes Verify accepts; with BOOST_REQUIRE a short fixture fails here instead of
+        // underflowing the subtractions below.
+        BOOST_REQUIRE_MESSAGE(pubkey.size() == shrincs::PUBKEY_SIZE, vec["comment"].get_str() << ": key of " << pubkey.size() << " bytes");
+        BOOST_REQUIRE_MESSAGE(sig.size() == shrincs::STATELESS_SIGNATURE_SIZE ||
+                              (sig.size() >= shrincs::STATEFUL_SIGNATURE_SIZE_MIN && sig.size() <= shrincs::STATEFUL_SIGNATURE_SIZE_MAX),
+                              vec["comment"].get_str() << ": signature of " << sig.size() << " bytes");
 
         // A valid signature stops verifying when any part of it, the key, the
         // message or the context changes. Flipping every byte of a stateless
@@ -52,8 +64,12 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             bad[pos] ^= 0x80;
             BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, bad));
         }
+        // Shortened inputs are copied into vectors of exactly their size, not viewed through
+        // a span of the full vector, so that a read past the end lands outside the allocation
+        // and AddressSanitizer reports it.
         for (const size_t cut : {size_t{1}, size_t{16}, sig.size() - 1, sig.size()}) {
-            BOOST_CHECK(!shrincs::Verify(msg, std::span{sig}.first(sig.size() - cut), ctx, pubkey));
+            const std::vector<unsigned char> shorter(sig.begin(), sig.end() - cut);
+            BOOST_CHECK(!shrincs::Verify(msg, shorter, ctx, pubkey));
         }
         auto longer{sig};
         longer.push_back(0);
@@ -70,7 +86,8 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             other_ctx.back() ^= 1;
         }
         BOOST_CHECK(!shrincs::Verify(msg, sig, other_ctx, pubkey));
-        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, std::span{pubkey}.first(47)));
+        const std::vector<unsigned char> short_key(pubkey.begin(), pubkey.end() - 1);
+        BOOST_CHECK(!shrincs::Verify(msg, sig, ctx, short_key));
     }
     BOOST_CHECK_GE(valid, 25U);
     BOOST_CHECK_GE(stateless, 2U);
@@ -87,8 +104,9 @@ BOOST_AUTO_TEST_CASE(signature_size)
     const UniValue vectors{read_json(json_tests::shrincs_vectors)};
     for (const UniValue& vec : vectors.getValues()) {
         if (!vec["valid"].get_bool()) continue;
-        const auto sig{ParseHex(vec["sig"].get_str())};
-        BOOST_CHECK_EQUAL(shrincs::SignatureSize(sig[0]), sig.size());
+        const auto sig{TryParseHex<unsigned char>(vec["sig"].get_str())};
+        BOOST_REQUIRE_MESSAGE(sig && !sig->empty(), vec["comment"].get_str() << ": sig is not valid, non-empty hex");
+        BOOST_CHECK_EQUAL(shrincs::SignatureSize(sig->front()), sig->size());
     }
 }
 
