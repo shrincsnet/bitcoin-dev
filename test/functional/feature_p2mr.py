@@ -481,6 +481,31 @@ class P2MRTest(BitcoinTestFramework):
         ]
         return cases
 
+    def make_path_order_cases(self):
+        """Cases with the nodes of a valid Merkle branch in another order.
+
+        They are funded on their own, after the cases above, so that the spends above, which
+        are test vectors, stay as they are."""
+        def swap_first_two(c):
+            return c[:1] + c[33:65] + c[1:33] + c[65:]
+
+        def reverse(c):
+            nodes = [c[i:i + 32] for i in range(1, len(c), 32)]
+            return c[:1] + b"".join(reversed(nodes))
+
+        def shrincs(s):
+            return [sign_pqc_shrincs(self.shrincs1, s.sighash(SIGHASH_ALL, KEY_TYPE_SHRINCS), SIGHASH_ALL)]
+
+        leaf = self.tree.leaves["pqc_shrincs"]
+        control = p2mr_control_block(leaf)
+        # Both changes need a path of at least two nodes.
+        assert len(control) >= 1 + 32 * 2
+        assert swap_first_two(control) != control and reverse(control) != control
+        return [
+            Case("Merkle branch with its first two nodes swapped", "pqc_shrincs", shrincs, ERR_MISMATCH, control=swap_first_two),
+            Case("Merkle branch in reverse order", "pqc_shrincs", shrincs, ERR_MISMATCH, control=reverse),
+        ]
+
     def test_before_activation(self):
         node = self.nodes[0]
         self.log.info("Before activation, anyone can spend a witness v2 output, in a block only")
@@ -500,8 +525,11 @@ class P2MRTest(BitcoinTestFramework):
     def test_cases(self):
         node = self.nodes[0]
         cases = self.make_cases()
-        self.log.info(f"Check {len(cases)} spends against the mempool and in blocks")
+        path_order_cases = self.make_path_order_cases()
+        self.log.info(f"Check {len(cases) + len(path_order_cases)} spends against the mempool and in blocks")
         funded = self.fund([self.tree.scriptPubKey] * len(cases))
+        funded += self.fund([self.tree.scriptPubKey] * len(path_order_cases))
+        cases += path_order_cases
         self.confirm()
         vectors = []
         valid = []
