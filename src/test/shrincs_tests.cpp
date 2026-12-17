@@ -12,6 +12,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -106,6 +108,40 @@ BOOST_AUTO_TEST_CASE(malformed_input)
     }
     // A context that is too long is rejected.
     BOOST_CHECK(!shrincs::Verify(msg, std::vector<unsigned char>(548), std::vector<unsigned char>(256), pubkey));
+}
+
+// Signatures whose recomputed root shares its first bytes with the root in the key,
+// so that only a comparison of the whole root rejects them (FND-056076). Each is a
+// valid vector with its last 16 bytes, the sibling of the top Merkle node, replaced:
+// the verifier then reaches the root comparison as before, with another root. The
+// replacements were ground with the reference implementation until that root shares
+// its first 3 bytes with sf_root (stateful) or sl_root (stateless).
+BOOST_AUTO_TEST_CASE(root_near_miss)
+{
+    const std::vector<std::pair<std::string, std::string>> near_misses{
+        // Root 6ebc48a830c3ca2c5f25a3d8d3d258fa, sf_root 6ebc480765abd505e4043121c3cfad05.
+        {"unbalanced depth 4, stateful, counter 0: 32-byte message, empty context, 548 bytes", "6e6561722d6d69737300000000fc1042"},
+        // Root 19307ef808dec5d0e8f8f1ba783a3175, sl_root 19307e3ddc774fd969c1bb912c879d79.
+        {"unbalanced depth 4, stateless, counter None: 32-byte message, empty context, 5777 bytes", "6e6561722d6d69737300000000d26ef6"},
+    };
+    const UniValue vectors{read_json(json_tests::shrincs_vectors)};
+    size_t found{0};
+    for (const UniValue& vec : vectors.getValues()) {
+        for (const auto& [comment, sibling] : near_misses) {
+            if (vec["comment"].get_str() != comment) continue;
+            ++found;
+            const auto pubkey{ParseHex(vec["pubkey"].get_str())};
+            const auto msg{ParseHex(vec["msg"].get_str())};
+            const auto ctx{ParseHex(vec["ctx"].get_str())};
+            auto sig{ParseHex(vec["sig"].get_str())};
+            BOOST_REQUIRE(shrincs::Verify(msg, sig, ctx, pubkey));
+            const auto replacement{ParseHex(sibling)};
+            BOOST_REQUIRE_EQUAL(replacement.size(), 16U);
+            std::ranges::copy(replacement, sig.end() - replacement.size());
+            BOOST_CHECK_MESSAGE(!shrincs::Verify(msg, sig, ctx, pubkey), comment);
+        }
+    }
+    BOOST_CHECK_EQUAL(found, near_misses.size());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
