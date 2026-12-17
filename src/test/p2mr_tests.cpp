@@ -91,6 +91,7 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         }
         // The flag does nothing without the P2MR rules.
         BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED), comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED) == ScriptErrorString(SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM), comment);
 
         // The outputs are P2MR outputs, with a bech32m address of witness version 2.
         std::vector<std::vector<unsigned char>> solutions;
