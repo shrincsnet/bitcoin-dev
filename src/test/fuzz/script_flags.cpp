@@ -24,6 +24,25 @@ static SpanReader& operator>>(SpanReader& ds, script_verify_flags& f)
     return ds;
 }
 
+/** The fuzzed flags without the deployment flags that are not soft forks next to
+ *  the policy flag that discourages what they define (see interpreter.h): while
+ *  that policy flag is set both before and after the toggle, adding such a
+ *  deployment flag can turn a failure into a pass, and removing it a pass into a
+ *  failure. */
+static script_verify_flags WithoutPolicyGatedDeployments(bool ret, script_verify_flags verify_flags, script_verify_flags fuzzed_flags)
+{
+    static constexpr std::pair<script_verify_flag_name, script_verify_flag_name> GATED[]{
+        {SCRIPT_VERIFY_P2MR, SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM},
+        {SCRIPT_VERIFY_P2MR_TAPSCRIPT, SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION},
+        {SCRIPT_VERIFY_CHECKSHRINCS, SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS},
+    };
+    const script_verify_flags toggled_flags{ret ? (verify_flags & ~fuzzed_flags) : (verify_flags | fuzzed_flags)};
+    for (const auto& [deployment, discourage] : GATED) {
+        if (verify_flags & toggled_flags & discourage) fuzzed_flags = fuzzed_flags & ~script_verify_flags{deployment};
+    }
+    return fuzzed_flags;
+}
+
 FUZZ_TARGET(script_flags)
 {
     if (buffer.size() > 100'000) return;
@@ -63,10 +82,11 @@ FUZZ_TARGET(script_flags)
             assert(ret == (serror == SCRIPT_ERR_OK));
 
             // Verify that removing flags from a passing test or adding flags to a failing test does not change the result
+            const script_verify_flags toggled_flags{WithoutPolicyGatedDeployments(ret, verify_flags, fuzzed_flags)};
             if (ret) {
-                verify_flags &= ~fuzzed_flags;
+                verify_flags &= ~toggled_flags;
             } else {
-                verify_flags |= fuzzed_flags;
+                verify_flags |= toggled_flags;
             }
             if (!IsValidFlagCombination(verify_flags)) return;
 

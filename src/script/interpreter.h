@@ -43,6 +43,14 @@ enum
  *
  *  All flags are intended to be soft forks: the set of acceptable scripts under
  *  flags (A | B) is a subset of the acceptable scripts under flag (A).
+ *
+ *  Except for three deployment flags next to the policy flag that discourages
+ *  what they define: SCRIPT_VERIFY_P2MR with
+ *  SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, SCRIPT_VERIFY_P2MR_TAPSCRIPT
+ *  with SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION, and
+ *  SCRIPT_VERIFY_CHECKSHRINCS with SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS. Without
+ *  the deployment flag the policy flag rejects the spend; with it, a valid spend
+ *  passes. That is the relay policy before each deployment.
  */
 
 inline constexpr script_verify_flags SCRIPT_VERIFY_NONE{0};
