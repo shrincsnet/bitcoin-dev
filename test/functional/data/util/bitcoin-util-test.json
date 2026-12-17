@@ -491,6 +491,11 @@
     "description": "Try to parse an output script with a decimal number at the lower limit of the allowed range"
   },
   { "exec": "./bitcoin-tx",
+    "args": ["-json", "-create", "outscript=0:OP_CHECKSIGADD OP_CHECKSHRINCS OP_CHECKSHRINCSVERIFY OP_CHECKSHRINCSADD", "nversion=1"],
+    "output_cmp": "txcreatescript7.json",
+    "description": "Create a new transaction with an output script of the opcodes that only tapscript defines (output in json)"
+  },
+  { "exec": "./bitcoin-tx",
     "args":
     ["-create", "nversion=1",
      "in=4d49a71ec9da436f71ec4ee231d04f292a29cd316f598bb7068feccabdc59485:0",

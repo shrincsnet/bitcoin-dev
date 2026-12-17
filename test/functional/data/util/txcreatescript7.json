@@ -1,0 +1,24 @@
+{
+    "txid": "9f6bc7599b53ed7fa8f16b6b6873b9346bb0b77caa4db82925248cf7fec03a19",
+    "hash": "9f6bc7599b53ed7fa8f16b6b6873b9346bb0b77caa4db82925248cf7fec03a19",
+    "version": 1,
+    "size": 23,
+    "vsize": 23,
+    "weight": 92,
+    "locktime": 0,
+    "vin": [
+    ],
+    "vout": [
+        {
+            "value": 0.00000000,
+            "n": 0,
+            "scriptPubKey": {
+                "asm": "OP_CHECKSIGADD OP_CHECKSHRINCS OP_CHECKSHRINCSVERIFY OP_CHECKSHRINCSADD",
+                "desc": "raw(bad2d3d4)#3hyhcw7v",
+                "hex": "bad2d3d4",
+                "type": "nonstandard"
+            }
+        }
+    ],
+    "hex": "010000000001000000000000000004bad2d3d400000000"
+}

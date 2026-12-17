@@ -56,7 +56,10 @@ private:
 public:
     OpCodeParser()
     {
-        for (unsigned int op = 0; op <= MAX_OPCODE; ++op) {
+        // Past MAX_OPCODE too, for the opcodes that only tapscript defines: OP_CHECKSIGADD
+        // (BIP 342) and OP_CHECKSHRINCS* (HashCover). GetOpName names no other opcode there, and
+        // OP_INVALIDOPCODE, which it names, is not an opcode.
+        for (unsigned int op = 0; op < OP_INVALIDOPCODE; ++op) {
             // Allow OP_RESERVED to get into mapOpNames
             if (op < OP_NOP && op != OP_RESERVED) {
                 continue;
