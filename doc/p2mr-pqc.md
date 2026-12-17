@@ -403,8 +403,6 @@ not offered.
   rule does not account for the difference.
 - Without `unsigned __int128` (32-bit targets, MSVC) the P-521 code falls back
   to a portable 128-bit type and is slower still.
-- Once the Tripwire is tripped, `gettxoutsetinfo` counts its marker coin, and the
-  coinstats index, which does not, disagrees with it by that one coin.
 - The fuzz targets and benchmarks do not cover the new code.
 
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338

@@ -10,6 +10,7 @@
 #include <coins.h>
 #include <common/args.h>
 #include <consensus/amount.h>
+#include <consensus/params.h>
 #include <crypto/muhash.h>
 #include <dbwrapper.h>
 #include <index/base.h>
@@ -19,6 +20,7 @@
 #include <kernel/coinstats.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <script/p2mr.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <uint256.h>
@@ -28,6 +30,7 @@
 #include <util/log.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <compare>
 #include <limits>
 #include <string>
@@ -40,8 +43,14 @@ using kernel::GetBogoSize;
 using kernel::RemoveCoinHash;
 
 static constexpr uint8_t DB_MUHASH{'M'};
+static constexpr uint8_t DB_TRIPWIRE_HEIGHT{'T'};
 
 namespace {
+
+Coin MakeTripwireMarkerCoin(int height)
+{
+    return Coin{CTxOut{0, CScript{} << OP_FALSE}, height, /*fCoinBaseIn=*/false};
+}
 
 struct DBVal {
     uint256 muhash{uint256::ZERO};
@@ -107,7 +116,8 @@ CoinStatsIndex::CoinStatsIndex(std::unique_ptr<interfaces::Chain> chain, size_t 
 
 bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
 {
-    const CAmount block_subsidy{GetBlockSubsidy(block.height, Params().GetConsensus())};
+    const Consensus::Params& consensus{Params().GetConsensus()};
+    const CAmount block_subsidy{GetBlockSubsidy(block.height, consensus)};
     m_total_subsidy += block_subsidy;
 
     // Ignore genesis block
@@ -118,6 +128,9 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
                       m_current_block_hash.ToString(), expected_block_hash.ToString());
             return false;
         }
+
+        const bool check_tripwire{!m_tripwire_height && block.height >= consensus.DeploymentHeight(Consensus::DEPLOYMENT_P2MR)};
+        bool trips_tripwire{false};
 
         // Add the new utxos created from the block
         assert(block.data);
@@ -165,6 +178,10 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
 
                     RemoveCoinHash(m_muhash, outpoint, coin);
 
+                    if (check_tripwire && !trips_tripwire && std::ranges::equal(coin.out.scriptPubKey, consensus.p2mr_tripwire_script)) {
+                        trips_tripwire = true;
+                    }
+
                     m_total_prevout_spent_amount += coin.out.nValue;
 
                     --m_transaction_output_count;
@@ -172,6 +189,16 @@ bool CoinStatsIndex::CustomAppend(const interfaces::BlockInfo& block)
                     m_bogo_size -= GetBogoSize(coin.out.scriptPubKey);
                 }
             }
+        }
+
+        // ConnectBlock inserts a synthetic 0-value marker coin when a block
+        // first spends a P2MR Tripwire output.
+        if (trips_tripwire) {
+            const Coin marker{MakeTripwireMarkerCoin(block.height)};
+            ApplyCoinHash(m_muhash, GetP2MRTripwireMarker(), marker);
+            ++m_transaction_output_count;
+            m_bogo_size += GetBogoSize(marker.out.scriptPubKey);
+            m_tripwire_height = block.height;
         }
     } else {
         // genesis block
@@ -272,6 +299,21 @@ bool CoinStatsIndex::CustomInit(const std::optional<interfaces::BlockRef>& block
         }
     }
 
+    m_tripwire_height.reset();
+    int32_t tripwire_height{0};
+    if (m_db->Read(DB_TRIPWIRE_HEIGHT, tripwire_height)) {
+        if (!block || tripwire_height <= 0 || tripwire_height > block->height) {
+            LogError("Cannot read current %s state; index may be corrupted",
+                      GetName());
+            return false;
+        }
+        m_tripwire_height = tripwire_height;
+    } else if (m_db->Exists(DB_TRIPWIRE_HEIGHT)) {
+        LogError("Cannot read current %s state; index may be corrupted",
+                  GetName());
+        return false;
+    }
+
     if (block) {
         DBVal entry;
         if (!index_util::LookUpOne(*m_db, *block, entry)) {
@@ -307,9 +349,14 @@ bool CoinStatsIndex::CustomInit(const std::optional<interfaces::BlockRef>& block
 
 bool CoinStatsIndex::CustomCommit(CDBBatch& batch)
 {
-    // DB_MUHASH should always be committed in a batch together with DB_BEST_BLOCK
-    // to prevent an inconsistent state of the DB.
+    // DB_MUHASH and DB_TRIPWIRE_HEIGHT should always be committed in a batch
+    // together with DB_BEST_BLOCK to prevent an inconsistent state of the DB.
     batch.Write(DB_MUHASH, m_muhash);
+    if (m_tripwire_height) {
+        batch.Write(DB_TRIPWIRE_HEIGHT, *m_tripwire_height);
+    } else {
+        batch.Erase(DB_TRIPWIRE_HEIGHT);
+    }
     return true;
 }
 
@@ -378,6 +425,11 @@ bool CoinStatsIndex::RevertBlock(const interfaces::BlockInfo& block)
                 ApplyCoinHash(m_muhash, outpoint, coin);
             }
         }
+    }
+
+    if (m_tripwire_height && *m_tripwire_height == block.height) {
+        RemoveCoinHash(m_muhash, GetP2MRTripwireMarker(), MakeTripwireMarkerCoin(block.height));
+        m_tripwire_height.reset();
     }
 
     // Check that the rolled back muhash is consistent with the DB read out

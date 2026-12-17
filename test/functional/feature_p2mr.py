@@ -152,7 +152,7 @@ class P2MRTest(BitcoinTestFramework):
             f"-testp2mrtripwirekey={self.tripwire_pubkey.hex()}",
             "-acceptnonstdtxn=0",
         ]
-        self.extra_args = [p2mr_args, p2mr_args, ["-acceptnonstdtxn=0"]]
+        self.extra_args = [p2mr_args + ["-coinstatsindex=1"], p2mr_args, ["-acceptnonstdtxn=0"]]
         # Stateless SHRINCS signing is slow in Python.
         self.rpc_timeout = 240
 
@@ -589,6 +589,19 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
         utxos_before = node.gettxoutsetinfo()["txouts"]
+        def check_coinstats_matches(wait_height=True):
+            target_height = node.getblockcount()
+            if wait_height:
+                self.wait_until(lambda: (info := node.getindexinfo()["coinstatsindex"])["synced"] and info["best_block_height"] == target_height)
+            else:
+                self.wait_until(lambda: node.getindexinfo()["coinstatsindex"]["synced"])
+            indexed = node.gettxoutsetinfo("muhash", None, True)
+            direct = node.gettxoutsetinfo("muhash", None, False)
+            for key in ("height", "bestblock", "txouts", "bogosize", "muhash", "total_amount"):
+                assert_equal(indexed[key], direct[key])
+            return indexed
+
+        check_coinstats_matches()
         self.mine([in_block, trip])
         trip_height = node.getblockcount()
         trip_hash = node.getbestblockhash()
@@ -598,6 +611,7 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(self.nodes[2].getp2mrtripwireinfo()["tripped"], False)
         # Two inputs are spent, two outputs and the block's coinbase are made, and the marker is added.
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
+        trip_stats = check_coinstats_matches()
 
         self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
         assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
@@ -617,6 +631,8 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(hybrid3_tx.serialize().hex())
         self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx])
         assert_equal(node.getrawmempool(), [])
+        check_coinstats_matches()
+        assert_equal(node.gettxoutsetinfo("muhash", trip_height), trip_stats)
 
         self.log.info("The Tripwire state survives a restart")
         self.restart_node(0)
@@ -624,6 +640,7 @@ class P2MRTest(BitcoinTestFramework):
         self.connect_nodes(0, 2)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
+        check_coinstats_matches()
 
         self.log.info("A reorganization of the tripping block undoes it")
         tip = node.getbestblockhash()
@@ -632,10 +649,22 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
         assert_equal(node.testmempoolaccept([later.serialize().hex()])[0]["allowed"], True)
+        check_coinstats_matches(wait_height=False)
+        # Mine a competing block at trip_height so BaseIndex rewinds through trip_hash,
+        # reverts the Tripwire marker, and erases the persisted tripwire height on restart.
+        self.generateblock(node, ANYONE, [], sync_fun=self.no_op)
+        check_coinstats_matches()
+        self.restart_node(0)
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
+        check_coinstats_matches()
         node.reconsiderblock(trip_hash)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(0, 2)
         assert_equal(node.getbestblockhash(), tip)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
+        check_coinstats_matches()
+        assert_equal(node.gettxoutsetinfo("muhash", trip_height), trip_stats)
 
         self.log.info("A node that does not enforce P2MR follows the chain")
         self.sync_blocks()
