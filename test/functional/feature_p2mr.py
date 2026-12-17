@@ -70,6 +70,7 @@ from test_framework.script import (
     SIGHASH_NONE,
     SIGHASH_SINGLE,
 )
+from test_framework.script_util import PAY_TO_ANCHOR
 from test_framework.test_framework import (
     BitcoinTestFramework,
     SkipTest,
@@ -571,9 +572,9 @@ class P2MRTest(BitcoinTestFramework):
         ecc_case = Case("P-521", "ecc_p521", lambda s: [sign_ecc(self.p521_seckey1, s.sighash(0))])
         pqc_case = Case("SHRINCS", "pqc_shrincs", lambda s: [sign_pqc_shrincs(self.shrincs1, s.sighash(SIGHASH_ALL, KEY_TYPE_SHRINCS), SIGHASH_ALL)])
         tripwire_case = Case("Tripwire", None, lambda s: [sign_ecc(self.tripwire_seckey, s.sighash(0))])
-        funded = self.fund([script, script] + [self.tree.scriptPubKey] * 8)
+        funded = self.fund([script, script] + [self.tree.scriptPubKey] * 8 + [PAY_TO_ANCHOR])
         self.confirm()
-        tripwires, coins = funded[:2], funded[2:]
+        tripwires, coins, anchor = funded[:2], funded[2:10], funded[10]
         ecc_leaf, pqc_leaf = self.tree.leaves["ecc_p521"], self.tree.leaves["pqc_shrincs"]
 
         self.log.info("A Tripwire output cannot be spent without its key")
@@ -587,6 +588,28 @@ class P2MRTest(BitcoinTestFramework):
         later = self.spend(*coins[3], ecc_leaf, ecc_case)
         node.sendrawtransaction(in_mempool.serialize().hex())
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
+        # A spend through the ECC leaf version of an output whose transaction is still in the mempool.
+        (parent_outpoint, parent_out), = self.fund([self.tree.scriptPubKey])
+        parent_txid = f"{parent_outpoint.hash:064x}"
+        in_mempool_child = self.spend(parent_outpoint, parent_out, ecc_leaf, ecc_case)
+        node.sendrawtransaction(in_mempool_child.serialize().hex())
+
+        # Node 1 admits non-standard transactions: a P2A spend whose witness has the shape of a
+        # spend through the ECC leaf version (an empty item and a control block of that leaf
+        # version) is valid, and enters its mempool.
+        self.restart_node(1, extra_args=[arg for arg in self.extra_args[1] if not arg.startswith("-acceptnonstdtxn")] + ["-acceptnonstdtxn=1"])
+        self.connect_nodes(0, 1)
+        self.connect_nodes(1, 2)
+        anchor_outpoint, anchor_out = anchor
+        anchor_spend = CTransaction()
+        anchor_spend.version = 2
+        anchor_spend.vin = [CTxIn(anchor_outpoint, nSequence=0xfffffffd)]
+        anchor_spend.vout = [CTxOut(anchor_out.nValue - FEE, self.wallet.get_output_script())]
+        anchor_spend.wit.vtxinwit = [CTxInWitness()]
+        anchor_spend.wit.vtxinwit[0].scriptWitness.stack = [b"", bytes([LEAF_VERSION_ECC | 1]) + bytes(32)]
+        assert_raises_rpc_error(-26, "bad-witness-nonstandard", node.sendrawtransaction, anchor_spend.serialize().hex())
+        self.nodes[1].sendrawtransaction(anchor_spend.serialize().hex())
+        self.nodes[1].sendrawtransaction(in_mempool.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
         utxos_before = node.gettxoutsetinfo()["txouts"]
         self.mine([in_block, trip])
@@ -600,7 +623,13 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
 
         self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
-        assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
+        assert_equal(sorted(node.getrawmempool()), sorted([in_mempool_pqc.txid_hex, parent_txid]))
+        self.log.info("  including one whose P2MR prevout is an output of a transaction in the mempool")
+        assert in_mempool_child.txid_hex not in node.getrawmempool()
+        self.log.info("A P2A spend whose witness only looks like one stays too: its prevout is not P2MR")
+        node1_mempool = self.nodes[1].getrawmempool()
+        assert anchor_spend.txid_hex in node1_mempool
+        assert in_mempool.txid_hex not in node1_mempool
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, in_mempool.serialize().hex())
         self.log.info("Later blocks cannot have them, whatever the script and the key: P-521 or P-521+secp256k1")
         for tx in (in_mempool, later):
@@ -616,6 +645,8 @@ class P2MRTest(BitcoinTestFramework):
         hybrid3_tx = self.spend(*coins[5], self.tree.leaves["pqc_hybrid3"], hybrid3_case)
         node.sendrawtransaction(hybrid3_tx.serialize().hex())
         self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx])
+        assert_equal(node.getrawmempool(), [parent_txid])
+        self.confirm()
         assert_equal(node.getrawmempool(), [])
 
         self.log.info("The Tripwire state survives a restart")
