@@ -40,6 +40,7 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <random.h>
+#include <script/interpreter.h>
 #include <script/p2mr.h>
 #include <script/script.h>
 #include <script/sigcache.h>
@@ -3063,6 +3064,28 @@ struct ConnectedBlock {
 };
 
 /**
+ * Whether a transaction spends through the ECC leaf version of P2MR: it has an input whose witness
+ * has that shape (MaySpendP2MREccLeaf) and whose prevout, looked up in view, is a native P2MR
+ * output. An input with that witness shape whose prevout is not in view counts as such a spend, so
+ * that a transaction is only kept when its prevouts show that it cannot be one.
+ */
+static bool SpendsP2MREccLeaf(const CTransaction& tx, const CCoinsView& view)
+{
+    for (const CTxIn& txin : tx.vin) {
+        if (!MaySpendP2MREccLeaf(txin)) continue;
+        const std::optional<Coin> coin{view.GetCoin(txin.prevout)};
+        if (!coin) return true;
+        int witness_version;
+        std::vector<unsigned char> witness_program;
+        if (coin->out.scriptPubKey.IsWitnessProgram(witness_version, witness_program) &&
+            witness_version == 2 && witness_program.size() == WITNESS_V2_P2MR_SIZE) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Connect a new block to m_chain. block_to_connect is either nullptr or a pointer to a CBlock
  * corresponding to pindexNew, to bypass loading it again from disk.
  *
@@ -3141,15 +3164,14 @@ bool Chainstate::ConnectTip(
         txs_removed_for_block = m_mempool->removeForBlock(block_to_connect->vtx);
         disconnectpool.removeForBlock(block_to_connect->vtx);
         // If this block tripped the P2MR Tripwire, transactions that spend through
-        // the ECC leaf version of P2MR are no longer valid in a block.
+        // the ECC leaf version of P2MR are no longer valid in a block. A transaction
+        // whose witnesses only look like such a spend, such as a P2A spend with a
+        // stuffed witness that -acceptnonstdtxn admits, stays: its prevouts are in
+        // the UTXO set or in the mempool.
         if (const Coin& marker{CoinsTip().AccessCoin(GetP2MRTripwireMarker())}; !marker.IsSpent() && marker.nHeight == static_cast<uint32_t>(pindexNew->nHeight)) {
-            std::vector<CTransactionRef> ecc_spends;
-            for (const CTxMemPoolEntry& entry : m_mempool->entryAll()) {
-                if (MaySpendP2MREccLeaf(entry.GetTx())) ecc_spends.push_back(entry.GetSharedTx());
-            }
-            for (const CTransactionRef& tx : ecc_spends) {
-                m_mempool->removeRecursive(*tx, MemPoolRemovalReason::CONFLICT);
-            }
+            const CCoinsViewMemPool view{&CoinsTip(), *m_mempool};
+            m_mempool->removeMatching([&](const CTxMemPoolEntry& entry) { return SpendsP2MREccLeaf(entry.GetTx(), view); },
+                                      MemPoolRemovalReason::CONFLICT);
         }
     }
     // Update m_chain & related variables.

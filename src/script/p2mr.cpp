@@ -42,17 +42,22 @@ const COutPoint& GetP2MRTripwireMarker()
     return marker;
 }
 
+bool MaySpendP2MREccLeaf(const CTxIn& txin)
+{
+    std::span stack{txin.scriptWitness.stack};
+    if (stack.size() >= 3 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
+        stack = stack.first(stack.size() - 1);
+    }
+    if (stack.size() < 2) return false;
+    const auto& control{stack.back()};
+    if (control.size() % TAPROOT_CONTROL_NODE_SIZE != P2MR_CONTROL_BASE_SIZE) return false;
+    return (control[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC;
+}
+
 bool MaySpendP2MREccLeaf(const CTransaction& tx)
 {
     for (const CTxIn& txin : tx.vin) {
-        std::span stack{txin.scriptWitness.stack};
-        if (stack.size() >= 3 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
-            stack = stack.first(stack.size() - 1);
-        }
-        if (stack.size() < 2) continue;
-        const auto& control{stack.back()};
-        if (control.size() % TAPROOT_CONTROL_NODE_SIZE != P2MR_CONTROL_BASE_SIZE) continue;
-        if ((control[0] & TAPROOT_LEAF_MASK) == P2MR_LEAF_ECC) return true;
+        if (MaySpendP2MREccLeaf(txin)) return true;
     }
     return false;
 }

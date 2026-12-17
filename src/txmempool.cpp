@@ -385,6 +385,25 @@ void CTxMemPool::removeForReorg(CChain& chain, std::function<bool(txiter)> check
     }
 }
 
+void CTxMemPool::removeMatching(const std::function<bool(const CTxMemPoolEntry&)>& matches, MemPoolRemovalReason reason)
+{
+    AssertLockHeld(cs);
+    Assume(!m_have_changeset);
+
+    std::vector<const TxGraph::Ref*> to_remove;
+    for (const CTxMemPoolEntry& entry : mapTx) {
+        if (matches(entry)) to_remove.emplace_back(&entry);
+    }
+    if (to_remove.empty()) return;
+
+    for (auto ref : m_txgraph->GetDescendantsUnion(to_remove, TxGraph::Level::MAIN)) {
+        removeUnchecked(mapTx.iterator_to(static_cast<const CTxMemPoolEntry&>(*ref)), reason);
+    }
+    if (!m_txgraph->DoWork(/*max_cost=*/POST_CHANGE_COST)) {
+        LogDebug(BCLog::MEMPOOL, "Mempool in non-optimal ordering after removing transactions.");
+    }
+}
+
 void CTxMemPool::removeConflicts(const CTransaction &tx)
 {
     // Remove transactions which depend on inputs of tx, recursively

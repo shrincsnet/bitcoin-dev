@@ -329,6 +329,10 @@ public:
      *                                        and updates an entry's LockPoints.
      * */
     void removeForReorg(CChain& chain, std::function<bool(txiter)> filter_final_and_mature) EXCLUSIVE_LOCKS_REQUIRED(cs, cs_main);
+    /** Remove the transactions that match, and their descendants, in one pass over the
+     *  pool and one change to the transaction graph. Every transaction is tested
+     *  before any is removed. */
+    void removeMatching(const std::function<bool(const CTxMemPoolEntry&)>& matches, MemPoolRemovalReason reason) EXCLUSIVE_LOCKS_REQUIRED(cs);
     std::vector<RemovedMempoolTransactionInfo> removeForBlock(const std::vector<CTransactionRef>& vtx) EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     /** Look up wtxids in the mempool and (partially) sort by mining score.

@@ -12,6 +12,7 @@
 
 class COutPoint;
 class CTransaction;
+class CTxIn;
 
 /**
  * The P2MR Tripwire.
@@ -49,6 +50,13 @@ CScript GetP2MRTripwireScript(std::span<const unsigned char> p521_pubkey);
  * cannot be satisfied.
  */
 const COutPoint& GetP2MRTripwireMarker();
+
+/**
+ * Whether an input may spend through the ECC leaf version of P2MR, going by its
+ * witness alone: there may be false positives (an input of another output type
+ * with a witness of the same shape), there are no false negatives.
+ */
+bool MaySpendP2MREccLeaf(const CTxIn& txin);
 
 /**
  * Whether a transaction may spend through the ECC leaf version of P2MR, going

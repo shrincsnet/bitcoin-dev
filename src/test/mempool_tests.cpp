@@ -12,6 +12,7 @@
 #include <test/util/setup_common.h>
 
 #include <boost/test/unit_test.hpp>
+#include <set>
 #include <vector>
 
 BOOST_FIXTURE_TEST_SUITE(mempool_tests, TestingSetup)
@@ -48,6 +49,69 @@ BOOST_AUTO_TEST_CASE(MempoolLookupTest)
 
     // Lookup by Wtxid
     BOOST_CHECK(pool.get(CTransaction(tx).GetWitnessHash()));
+}
+
+BOOST_AUTO_TEST_CASE(MempoolRemoveMatchingTest)
+{
+    // removeMatching removes the matching transactions and their descendants, and
+    // nothing else: exactly what one removeRecursive per match removes.
+    TestMemPoolEntryHelper entry;
+    // A transaction spending prevouts, with three outputs; nLockTime 1 marks a match.
+    const auto make_tx{[](std::vector<COutPoint> prevouts, uint32_t lock_time) {
+        CMutableTransaction tx;
+        for (const COutPoint& prevout : prevouts) tx.vin.emplace_back(prevout, CScript() << OP_11);
+        tx.vout.assign(3, CTxOut{10000, CScript() << OP_11 << OP_EQUAL});
+        tx.nLockTime = lock_time;
+        return MakeTransactionRef(tx);
+    }};
+    const auto external{[](uint8_t n) { return COutPoint{Txid::FromUint256(uint256{n}), 0}; }};
+    // A fan-out: a parent with two matching children and one other, and a grandchild under a match.
+    const auto parent{make_tx({external(1)}, 0)};
+    const auto child_match1{make_tx({{parent->GetHash(), 0}}, 1)};
+    const auto child_match2{make_tx({{parent->GetHash(), 1}}, 1)};
+    const auto child_other{make_tx({{parent->GetHash(), 2}}, 0)};
+    const auto grandchild{make_tx({{child_match1->GetHash(), 0}}, 0)};
+    // A descendant of both matches, and one with a removed and a kept parent.
+    const auto diamond{make_tx({{child_match1->GetHash(), 1}, {child_match2->GetHash(), 0}}, 0)};
+    const auto half{make_tx({{child_match1->GetHash(), 2}, {child_other->GetHash(), 0}}, 0)};
+    // A chain of two matches, then a transaction that does not match.
+    const auto chain_match1{make_tx({external(2)}, 1)};
+    const auto chain_match2{make_tx({{chain_match1->GetHash(), 0}}, 1)};
+    const auto chain_tail{make_tx({{chain_match2->GetHash(), 0}}, 0)};
+    const auto unrelated{make_tx({external(3)}, 0)};
+    const std::vector<CTransactionRef> all{parent, child_match1, child_match2, child_other, grandchild, diamond, half, chain_match1, chain_match2, chain_tail, unrelated};
+    const auto matches{[](const CTxMemPoolEntry& e) { return e.GetTx().nLockTime == 1; }};
+
+    CTxMemPool& pool = *Assert(m_node.mempool);
+    LOCK2(::cs_main, pool.cs);
+    const auto fill{[&] {
+        for (const auto& tx : all) TryAddToMempool(pool, entry.FromTx(tx));
+        BOOST_REQUIRE_EQUAL(pool.size(), all.size());
+    }};
+    const auto survivors{[&] {
+        std::set<Txid> txids;
+        for (const auto& tx : all) if (pool.exists(tx->GetHash())) txids.insert(tx->GetHash());
+        return txids;
+    }};
+
+    fill();
+    pool.removeMatching(matches, REMOVAL_REASON_DUMMY);
+    const std::set<Txid> kept{survivors()};
+    BOOST_CHECK(kept == (std::set<Txid>{parent->GetHash(), child_other->GetHash(), unrelated->GetHash()}));
+    BOOST_CHECK_EQUAL(pool.size(), kept.size());
+
+    // The same result as one removeRecursive per match.
+    for (const auto& tx : all) pool.removeRecursive(*tx, REMOVAL_REASON_DUMMY);
+    BOOST_REQUIRE_EQUAL(pool.size(), 0U);
+    fill();
+    std::vector<CTransactionRef> to_remove;
+    for (const CTxMemPoolEntry& e : pool.entryAll()) if (matches(e)) to_remove.push_back(e.GetSharedTx());
+    for (const auto& tx : to_remove) pool.removeRecursive(*tx, REMOVAL_REASON_DUMMY);
+    BOOST_CHECK(survivors() == kept);
+
+    // Nothing matches: nothing is removed.
+    pool.removeMatching([](const CTxMemPoolEntry&) { return false; }, REMOVAL_REASON_DUMMY);
+    BOOST_CHECK(survivors() == kept);
 }
 
 BOOST_AUTO_TEST_CASE(MempoolRemoveTest)
