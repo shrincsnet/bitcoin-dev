@@ -213,8 +213,12 @@ version takes nothing from anyone who followed the rule above.
 The node records the tripping in the UTXO set, as a coin at an outpoint that no
 transaction has, with the height of the tripping block and a script that cannot be
 satisfied. A reorganization of that block removes it. When the Tripwire trips,
-the mempool drops the transactions that may spend through the ECC leaf version,
-and refuses new ones.
+the mempool drops the transactions that may spend through the ECC leaf version
+along with all of their unconfirmed descendants (regardless of how those
+descendants spend), and refuses new ECC-leaf spends. Because the txid does not
+commit to the witness, re-signing a dropped parent through the PQC leaf version
+(`0xc2`) without changing its non-witness fields keeps its txid unchanged so its
+unconfirmed descendants can be rebroadcast once the parent is replaced.
 
 ## Standardness
 
