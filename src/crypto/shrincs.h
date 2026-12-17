@@ -31,7 +31,8 @@ inline constexpr size_t STATEFUL_SIGNATURE_SIZE_MAX{4619};
 inline constexpr size_t STATELESS_SIGNATURE_SIZE{5777};
 /** Largest signature of either kind. */
 inline constexpr size_t SIGNATURE_SIZE_MAX{STATELESS_SIGNATURE_SIZE};
-/** Largest context string. */
+/** Largest context string. Its length is written as one byte (WriteContext in
+ *  shrincs.cpp), so this cannot exceed 255. */
 inline constexpr size_t CONTEXT_SIZE_MAX{255};
 /** The indicator (first) byte of a stateless signature. Any other value is the
  *  height of the leaf that made a stateful signature. */

@@ -11,6 +11,7 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
+#include <limits>
 #include <optional>
 
 namespace shrincs {
@@ -251,6 +252,10 @@ Node fors_pubkey_from_sig(const Hasher& hasher, Bytes signature, Bytes message_d
     }
     return hasher.Tweaked({.height = 0, .index = tree_address, .type = SL_FORS_ROOTS, .word1 = keypair_index}, roots);
 }
+
+// The context length is written as one byte, so every context Verify admits must fit in it:
+// a larger CONTEXT_SIZE_MAX would make the cast below truncate silently (256 would encode as 0).
+static_assert(CONTEXT_SIZE_MAX <= std::numeric_limits<unsigned char>::max());
 
 /** Write the prefix 0x00 || len(ctx) || ctx that binds a message to its context. */
 void WriteContext(CSHA256& hasher, Bytes ctx)
