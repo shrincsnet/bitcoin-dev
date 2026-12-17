@@ -231,6 +231,91 @@ BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
     BOOST_CHECK(entry96 != entry96_other);
 }
 
+BOOST_AUTO_TEST_CASE(p521_signature_cache_entry_leaf_context)
+{
+    // The same P-521 key and signature can occur in both P2MR leaf versions. The
+    // TapSighash must keep their P-521 cache entries separate.
+    const UniValue vectors{read_json(json_tests::p2mr_script_vectors)};
+    BOOST_REQUIRE(!vectors.getValues().empty());
+    const UniValue& vec{vectors.getValues().front()};
+    CMutableTransaction mtx;
+    BOOST_REQUIRE(DecodeHexTx(mtx, vec["tx"].get_str()));
+    const CTransaction tx{mtx};
+    CTxOut prevout;
+    SpanReader{ParseHex(vec["prevout"].get_str())} >> prevout;
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{prevout});
+
+    UniValue hybrid_vectors;
+    BOOST_REQUIRE(hybrid_vectors.read(json_tests::p2mr_hybrid_secp256k1_vectors) && hybrid_vectors.isObject());
+    BOOST_REQUIRE(!hybrid_vectors["vectors"].getValues().empty());
+    const auto& hybrid_keys{hybrid_vectors["keys"]};
+    const auto& hybrid_vec{hybrid_vectors["vectors"].getValues().front()};
+    const auto p521_key{ParseHex(hybrid_keys["p521_pubkey"].get_str())};
+    const auto p521_sig{ParseHex(hybrid_vec["p521_sig"].get_str())};
+    const auto shrincs_key{ParseHex(hybrid_keys["shrincs_pubkey"].get_str())};
+    const auto secp_key{ParseHex(hybrid_keys["secp256k1_pubkey"].get_str())};
+    const auto secp_sig{ParseHex(hybrid_vec["secp256k1_sig"].get_str())};
+    BOOST_REQUIRE_EQUAL(p521_key.size(), p521::PUBKEY_SIZE);
+    BOOST_REQUIRE_EQUAL(p521_sig.size(), p521::SIGNATURE_SIZE);
+    BOOST_REQUIRE_EQUAL(shrincs_key.size(), shrincs::PUBKEY_SIZE);
+    BOOST_REQUIRE_EQUAL(secp_key.size(), XOnlyPubKey::size());
+    BOOST_REQUIRE_EQUAL(secp_sig.size(), 64U);
+    std::vector<unsigned char> pqc_key{P2MR_PQC_KEY_HYBRID};
+    pqc_key.insert(pqc_key.end(), shrincs_key.begin(), shrincs_key.end());
+    pqc_key.insert(pqc_key.end(), p521_key.begin(), p521_key.end());
+
+    const auto sighash_for = [&](const std::vector<unsigned char>& key, uint8_t leaf_version, SigVersion sigversion, uint8_t key_version) {
+        const CScript leaf_script{CScript{} << key << OP_CHECKSIG};
+        ScriptExecutionData execdata;
+        execdata.m_annex_init = true;
+        execdata.m_annex_present = false;
+        execdata.m_tapleaf_hash_init = true;
+        execdata.m_tapleaf_hash = ComputeTapleafHash(leaf_version, leaf_script);
+        execdata.m_codeseparator_pos_init = true;
+        execdata.m_codeseparator_pos = 0xFFFFFFFF;
+        uint256 hash;
+        const bool ok{SignatureHashSchnorr(hash, execdata, tx, 0, SIGHASH_ALL, sigversion, txdata, MissingDataBehavior::ASSERT_FAIL, key_version)};
+        BOOST_REQUIRE(ok);
+        return std::vector<unsigned char>{hash.begin(), hash.end()};
+    };
+
+    SignatureCache cache{DEFAULT_SIGNATURE_CACHE_BYTES};
+    const auto ecc_msg{sighash_for(p521_key, P2MR_LEAF_ECC, SigVersion::P2MR_ECC, 0)};
+    const auto pqc_msg{sighash_for(pqc_key, P2MR_LEAF_PQC, SigVersion::P2MR_PQC, P2MR_PQC_KEY_HYBRID)};
+    BOOST_CHECK(ecc_msg != pqc_msg);
+    uint256 ecc_entry, pqc_entry;
+    cache.ComputeEntryP521(ecc_entry, ecc_msg, p521_sig, p521_key);
+    cache.ComputeEntryP521(pqc_entry, pqc_msg, p521_sig, p521_key);
+    BOOST_CHECK(ecc_entry != pqc_entry);
+    auto different_key{p521_key};
+    different_key.back() ^= 1;
+    auto different_sig{p521_sig};
+    different_sig.back() ^= 1;
+    uint256 different_key_entry, different_sig_entry;
+    cache.ComputeEntryP521(different_key_entry, ecc_msg, p521_sig, different_key);
+    cache.ComputeEntryP521(different_sig_entry, ecc_msg, different_sig, p521_key);
+    BOOST_CHECK(ecc_entry != different_key_entry);
+    BOOST_CHECK(ecc_entry != different_sig_entry);
+
+    // The hybrid forms prepend the same secp256k1 signature to the P-521
+    // message, but still commit to different leaf scripts and key versions.
+    std::vector<unsigned char> ecc_hybrid_key{p521_key};
+    ecc_hybrid_key.insert(ecc_hybrid_key.end(), secp_key.begin(), secp_key.end());
+    std::vector<unsigned char> pqc_hybrid_key{pqc_key};
+    pqc_hybrid_key.insert(pqc_hybrid_key.end(), secp_key.begin(), secp_key.end());
+    pqc_hybrid_key[0] = P2MR_PQC_KEY_HYBRID_SECP256K1;
+    auto ecc_hybrid_msg{sighash_for(ecc_hybrid_key, P2MR_LEAF_ECC, SigVersion::P2MR_ECC, P2MR_ECC_KEY_VERSION_HYBRID_SECP256K1)};
+    auto pqc_hybrid_msg{sighash_for(pqc_hybrid_key, P2MR_LEAF_PQC, SigVersion::P2MR_PQC, P2MR_PQC_KEY_HYBRID_SECP256K1)};
+    BOOST_CHECK(ecc_hybrid_msg != pqc_hybrid_msg);
+    ecc_hybrid_msg.insert(ecc_hybrid_msg.end(), secp_sig.begin(), secp_sig.end());
+    pqc_hybrid_msg.insert(pqc_hybrid_msg.end(), secp_sig.begin(), secp_sig.end());
+    uint256 ecc_hybrid_entry, pqc_hybrid_entry;
+    cache.ComputeEntryP521(ecc_hybrid_entry, ecc_hybrid_msg, p521_sig, p521_key);
+    cache.ComputeEntryP521(pqc_hybrid_entry, pqc_hybrid_msg, p521_sig, p521_key);
+    BOOST_CHECK(ecc_hybrid_entry != pqc_hybrid_entry);
+}
+
 BOOST_AUTO_TEST_CASE(address)
 {
     // The example address of BIP 360.
