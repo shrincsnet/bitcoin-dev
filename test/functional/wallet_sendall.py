@@ -246,6 +246,21 @@ class SendallTest(BitcoinTestFramework):
             inputs=[foreign_utxo])
 
     @cleanup
+    def sendall_fails_on_duplicate_input(self):
+        self.log.info("Test sendall fails if the same UTXO is given twice in inputs")
+        self.add_utxos([17, 4])
+        utxo = self.wallet.listunspent()[0]
+        txcount_before = self.wallet.getwalletinfo()["txcount"]
+
+        assert_raises_rpc_error(-8,
+                "Invalid parameter, duplicated input: {}:{}".format(utxo["txid"], utxo["vout"]),
+                self.wallet.sendall, recipients=[self.remainder_target], inputs=[utxo, utxo])
+
+        # Nothing was built or committed: the wallet still holds the coin once
+        assert_equal(self.wallet.getwalletinfo()["txcount"], txcount_before)
+        assert_equal(sum(c["txid"] == utxo["txid"] and c["vout"] == utxo["vout"] for c in self.wallet.listunspent()), 1)
+
+    @cleanup
     def sendall_fails_on_no_address(self):
         self.log.info("Test sendall fails because no address is provided")
         self.add_utxos([19, 2])
@@ -431,6 +446,79 @@ class SendallTest(BitcoinTestFramework):
 
         assert_greater_than(higher_parent_feerate_amount, lower_parent_feerate_amount)
 
+    def reload_wallets(self):
+        loaded = self.nodes[0].listwallets()
+        for name in ["activewallet", self.default_wallet_name]:
+            if name not in loaded:
+                self.nodes[0].loadwallet(name)
+        self.wallet = self.nodes[0].get_wallet_rpc("activewallet")
+        self.def_wallet = self.nodes[0].get_wallet_rpc(self.default_wallet_name)
+
+    @cleanup
+    def sendall_fails_when_bump_fees_exceed_maxtxfee(self):
+        self.log.info("Test that sendall counts the bump fees of unconfirmed ancestors against -maxtxfee")
+        self.restart_node(0, extra_args=["-maxtxfee=0.0005"])
+        self.reload_wallets()
+
+        # An unconfirmed parent at 20 sat/vB. Sweeping its output at 400 sat/vB costs about
+        # 44,000 sat for the child itself, under the 50,000 sat limit, plus about 50,000 sat
+        # more to bump the parent to the same feerate.
+        parent_txid = self.def_wallet.sendtoaddress(address=self.wallet.getnewaddress(), amount=17, fee_rate=20)
+        self.wallet.syncwithvalidationinterfacequeue()
+        assert_equal(self.wallet.gettransaction(parent_txid)["confirmations"], 0)
+        unspent = [u for u in self.wallet.listunspent(minconf=0, maxconf=0) if u["txid"] == parent_txid]
+        assert_equal(len(unspent), 1)
+        txcount_before = self.wallet.getwalletinfo()["txcount"]
+
+        assert_raises_rpc_error(-4, "Fee exceeds maximum configured by user", self.wallet.sendall,
+                                recipients=[self.remainder_target], inputs=unspent, fee_rate=400)
+        # The transaction was not committed to the wallet
+        assert_equal(self.wallet.getwalletinfo()["txcount"], txcount_before)
+
+        # Once the parent is confirmed there is no bump fee and the same sweep stays under the limit
+        self.generate(self.nodes[0], 1)
+        res = self.wallet.sendall(recipients=[self.remainder_target], inputs=unspent, fee_rate=400)
+        assert_equal(res["complete"], True)
+        assert_greater_than(Decimal("0.0005"), -self.wallet.gettransaction(res["txid"])["fee"])
+        self.generate(self.nodes[0], 1)
+
+        self.restart_node(0)
+        self.reload_wallets()
+
+    @cleanup
+    def sendall_specific_inputs_respect_truc_child_weight(self):
+        self.log.info("Test that sendall with specific inputs keeps a version 3 child of an unconfirmed version 3 parent within the TRUC child weight limit")
+        # Sixteen confirmed coins: a sweep of them plus one more input weighs about 4,800 WU,
+        # above TRUC_CHILD_MAX_WEIGHT (4,000 WU) and well below TRUC_MAX_WEIGHT (40,000 WU).
+        self.add_utxos([1] * 16)
+        confirmed = self.wallet.listunspent()
+        assert_greater_than_or_equal(len(confirmed), 16)
+
+        # An unconfirmed version 3 parent paying to the wallet
+        raw_parent = self.def_wallet.createrawtransaction(inputs=[], outputs={self.wallet.getnewaddress(): 1}, version=3)
+        funded_parent = self.def_wallet.fundrawtransaction(raw_parent)["hex"]
+        signed_parent = self.def_wallet.signrawtransactionwithwallet(funded_parent)["hex"]
+        parent_txid = self.def_wallet.sendrawtransaction(signed_parent)
+        self.wallet.syncwithvalidationinterfacequeue()
+        assert_equal(self.wallet.gettransaction(parent_txid)["confirmations"], 0)
+        unconfirmed = [u for u in self.wallet.listunspent(minconf=0, maxconf=0) if u["txid"] == parent_txid]
+        assert_equal(len(unconfirmed), 1)
+        inputs = confirmed + unconfirmed
+        txcount_before = self.wallet.getwalletinfo()["txcount"]
+
+        assert_raises_rpc_error(-4, "Transaction too large.", self.wallet.sendall,
+                                recipients=[self.remainder_target], inputs=inputs, version=3)
+        assert_equal(self.wallet.getwalletinfo()["txcount"], txcount_before)
+
+        # Once the parent is confirmed the same inputs fit in a version 3 transaction
+        self.generate(self.nodes[0], 1)
+        res = self.wallet.sendall(recipients=[self.remainder_target], inputs=inputs, version=3)
+        assert_equal(res["complete"], True)
+        tx_from_wallet = self.wallet.gettransaction(txid=res["txid"], verbose=True)
+        assert_equal(len(tx_from_wallet["decoded"]["vin"]), len(inputs))
+        assert_equal(tx_from_wallet["decoded"]["version"], 3)
+        self.generate(self.nodes[0], 1)
+
     @cleanup
     def sendall_anti_fee_sniping(self):
         self.log.info("Testing sendall does anti-fee-sniping when locktime is not specified")
@@ -513,6 +601,9 @@ class SendallTest(BitcoinTestFramework):
         # Fails for the right reasons on missing or previously spent UTXOs
         self.sendall_fails_on_missing_input()
 
+        # Sendall fails if the same input is given twice
+        self.sendall_fails_on_duplicate_input()
+
         # Sendall fails when no address is provided
         self.sendall_fails_on_no_address()
 
@@ -545,6 +636,12 @@ class SendallTest(BitcoinTestFramework):
 
         # Sendall does ancestor aware funding when spending an unconfirmed UTXO
         self.sendall_does_ancestor_aware_funding()
+
+        # Sendall counts ancestor bump fees against -maxtxfee
+        self.sendall_fails_when_bump_fees_exceed_maxtxfee()
+
+        # Sendall with specific inputs applies the TRUC child weight limit
+        self.sendall_specific_inputs_respect_truc_child_weight()
 
         # Sendall fails when many inputs result to too large transaction
         self.sendall_fails_with_transaction_too_large()
