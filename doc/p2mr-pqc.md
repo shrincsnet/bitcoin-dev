@@ -336,6 +336,11 @@ secret key of:
     testp2mrtripwirekey=<66-byte x-only P-521 public key, hex>
 
 This changes the consensus rules of the network: do it on all nodes or none.
+A node records the P2MR height and the Tripwire key in its block index. If either
+changes once it has validated a block at or above the lower of the old and the
+new P2MR height, the node refuses to start and asks for `-reindex`: the Tripwire
+state in its UTXO set was built under the old ones. With the default key, which
+nobody can trip, the height can change without a reindex.
 
 `contrib/p2mr/demo.py` pays a P2MR output from the node's wallet and spends it
 through a SHRINCS leaf, a SHRINCS+P-521 leaf, a SHRINCS+P-521+secp256k1 leaf, a

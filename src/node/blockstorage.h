@@ -107,6 +107,10 @@ public:
     void ReadReindexing(bool& fReindexing);
     void WriteFlag(const std::string& name, bool fValue);
     bool ReadFlag(const std::string& name, bool& fValue);
+    //! The P2MR activation height and Tripwire script that the blocks were
+    //! validated with, if recorded. The Tripwire marker coin depends on both.
+    std::optional<std::pair<int, std::vector<uint8_t>>> ReadP2MRSettings();
+    void WriteP2MRSettings(const std::pair<int, std::vector<uint8_t>>& settings);
     bool LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 };

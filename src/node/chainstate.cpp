@@ -10,6 +10,8 @@
 #include <consensus/params.h>
 #include <kernel/caches.h>
 #include <node/blockstorage.h>
+#include <script/p2mr.h>
+#include <script/script.h>
 #include <sync.h>
 #include <tinyformat.h>
 #include <txdb.h>
@@ -24,6 +26,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <utility>
 #include <vector>
 
 using kernel::CacheSizes;
@@ -139,6 +142,36 @@ static ChainstateLoadResult CompleteChainstateInitialization(
         return {ChainstateLoadStatus::FAILURE, strprintf(_("Witness data for blocks after height %d requires validation. Please restart with -reindex."),
                                                          chainman.GetConsensus().SegwitHeight)};
     };
+
+    // The Tripwire marker coin depends on the P2MR activation height and the
+    // Tripwire script that the blocks were validated with. The block index
+    // records them, so that only -reindex, which validates every block again,
+    // replaces them. Refuse other ones once a block at or above the lower of
+    // the two heights was connected, or was the first of its branch found
+    // invalid (its descendants only inherit that mark), unless both use the key
+    // that nobody can sign with: then no marker can exist.
+    const Consensus::Params& consensus{chainman.GetConsensus()};
+    const std::pair<int, std::vector<uint8_t>> p2mr_settings{consensus.P2MRHeight, consensus.p2mr_tripwire_script};
+    auto& block_tree{*chainman.m_blockman.m_block_tree_db};
+    if (const auto stored{block_tree.ReadP2MRSettings()}; stored != p2mr_settings) {
+        const CScript nums_script{GetP2MRTripwireScript(P2MR_TRIPWIRE_NUMS_KEY)};
+        const auto is_nums{[&](const std::vector<uint8_t>& script) { return std::ranges::equal(script, nums_script); }};
+        if (stored && !(is_nums(stored->second) && is_nums(p2mr_settings.second))) {
+            int validated_height{-1};
+            for (const auto& chainstate : chainstates) {
+                validated_height = std::max(validated_height, chainstate->m_chain.Height());
+            }
+            for (const auto& [_, block] : chainman.m_blockman.m_block_index) {
+                const bool connected{(block.nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_SCRIPTS};
+                const bool found_invalid{(block.nStatus & BLOCK_FAILED_VALID) && !(block.pprev && (block.pprev->nStatus & BLOCK_FAILED_VALID))};
+                if (connected || found_invalid) validated_height = std::max(validated_height, block.nHeight);
+            }
+            if (validated_height >= std::min(stored->first, p2mr_settings.first)) {
+                return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB, _("The P2MR activation height or Tripwire key differs from the one the blocks were validated with. Please restart with -reindex.")};
+            }
+        }
+        block_tree.WriteP2MRSettings(p2mr_settings);
+    }
 
     // Now that chainstates are loaded and we're able to flush to
     // disk, rebalance the coins caches to desired levels based

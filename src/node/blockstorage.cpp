@@ -60,6 +60,7 @@ static constexpr uint8_t DB_BLOCK_INDEX{'b'};
 static constexpr uint8_t DB_FLAG{'F'};
 static constexpr uint8_t DB_REINDEX_FLAG{'R'};
 static constexpr uint8_t DB_LAST_BLOCK{'l'};
+static constexpr uint8_t DB_P2MR_SETTINGS{'P'};
 // Keys used in previous version that might still be found in the DB:
 // BlockTreeDB::DB_TXINDEX_BLOCK{'T'};
 // BlockTreeDB::DB_TXINDEX{'t'}
@@ -115,6 +116,18 @@ bool BlockTreeDB::ReadFlag(const std::string& name, bool& fValue)
     }
     fValue = ch == uint8_t{'1'};
     return true;
+}
+
+std::optional<std::pair<int, std::vector<uint8_t>>> BlockTreeDB::ReadP2MRSettings()
+{
+    std::pair<int, std::vector<uint8_t>> settings;
+    if (!Read(DB_P2MR_SETTINGS, settings)) return std::nullopt;
+    return settings;
+}
+
+void BlockTreeDB::WriteP2MRSettings(const std::pair<int, std::vector<uint8_t>>& settings)
+{
+    Write(DB_P2MR_SETTINGS, settings, /*fSync=*/true);
 }
 
 bool BlockTreeDB::LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex, const util::SignalInterrupt& interrupt)
