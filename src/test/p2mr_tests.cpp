@@ -47,8 +47,10 @@ std::optional<std::string> ScriptResult(const CTransaction& tx, const CTxOut& pr
     return ScriptErrorString(serror);
 }
 
-std::optional<std::string> OptionalString(const UniValue& value)
+std::optional<std::string> RequireOptionalString(const UniValue& obj, const std::string& key, const std::string& context)
 {
+    BOOST_REQUIRE_MESSAGE(obj.isObject() && obj.exists(key), context + ": missing key \"" + key + "\"");
+    const UniValue& value{obj[key]};
     if (value.isNull()) return std::nullopt;
     return value.get_str();
 }
@@ -69,8 +71,8 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         const CTransaction tx{mtx};
         CTxOut prevout;
         SpanReader{ParseHex(vec["prevout"].get_str())} >> prevout;
-        const auto error{OptionalString(vec["error"])};
-        const auto standard_error{OptionalString(vec["standard_error"])};
+        const auto error{RequireOptionalString(vec, "error", comment)};
+        const auto standard_error{RequireOptionalString(vec, "standard_error", comment)};
         const bool is_ecc{vec["ecc"].get_bool()};
         valid += !error;
         ecc += is_ecc;
@@ -135,7 +137,7 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         const CTransaction tx{mtx};
         CTxOut prevout;
         SpanReader{ParseHex(vec["prevouts"][0].get_str())} >> prevout;
-        const auto error{OptionalString(vec["error"])};
+        const auto error{RequireOptionalString(vec, "error", comment)};
         valid += !error;
 
         // The spend: as a consensus rule, as a standardness rule, and once the Tripwire is tripped.
