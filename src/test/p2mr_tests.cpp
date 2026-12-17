@@ -210,6 +210,37 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
             msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
             if (!is_ecc) BOOST_CHECK(shrincs_msg == msg);
         }
+
+        // A cached valid stateful signature must not make a different encoding
+        // valid. These vectors use depths 1 and 2, whose index byte has unused
+        // high bits. The two checks above have already populated the cache.
+        if (!error && !is_ecc) {
+            BOOST_REQUIRE(shrincs_sig[0] < shrincs::STATELESS_INDICATOR);
+            const unsigned leaf_depth{static_cast<unsigned>(shrincs::STATELESS_INDICATOR - shrincs_sig[0])};
+            BOOST_REQUIRE_LE(leaf_depth, 7U);
+            uint256 cached_entry;
+            signature_cache.ComputeEntryShrincs(cached_entry, shrincs_msg, shrincs_sig, shrincs_pubkey);
+            BOOST_REQUIRE(signature_cache.Get(cached_entry, /*erase=*/false));
+            CMutableTransaction mutated{mtx};
+            // Stateful layout: indicator || 16-byte R || leaf index || rest.
+            constexpr size_t RANDOMIZER_SIZE{16};
+            const size_t index_pos{secp256k1_sig.size() + p521_sig.size() + 1 + RANDOMIZER_SIZE};
+            BOOST_REQUIRE_GT(shrincs_sig.size(), 1 + RANDOMIZER_SIZE);
+            BOOST_REQUIRE_GT(sig.size(), index_pos);
+            BOOST_REQUIRE_GT(mutated.vin[0].scriptWitness.stack[0].size(), index_pos);
+            BOOST_REQUIRE_EQUAL(sig[index_pos], shrincs_sig[1 + RANDOMIZER_SIZE]);
+            BOOST_REQUIRE_EQUAL(sig[index_pos] & 0x80, 0);
+            mutated.vin[0].scriptWitness.stack[0][index_pos] ^= 0x80;
+            const CTransaction bad_tx{mutated};
+            const auto expected_error{ScriptErrorString(SCRIPT_ERR_SHRINCS_SIG)};
+            BOOST_CHECK_MESSAGE(ScriptResult(bad_tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR) == expected_error, comment);
+
+            PrecomputedTransactionData bad_txdata;
+            bad_txdata.Init(bad_tx, std::vector<CTxOut>{prevout});
+            ScriptError serror;
+            const bool ok{VerifyScript(bad_tx.vin[0].scriptSig, prevout.scriptPubKey, &bad_tx.vin[0].scriptWitness, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, CachingTransactionSignatureChecker{&bad_tx, 0, prevout.nValue, /*storeIn=*/true, signature_cache, bad_txdata}, &serror)};
+            BOOST_CHECK_MESSAGE(!ok && serror == SCRIPT_ERR_SHRINCS_SIG, comment);
+        }
     }
     BOOST_CHECK_GE(valid, 4U);
 }
