@@ -356,11 +356,13 @@ struct Affine {
     Fe y;
 };
 
-/** A point in Jacobian coordinates: (X / Z^2, Y / Z^3), or the point at infinity. */
+/** A point in Jacobian coordinates: (X / Z^2, Y / Z^3), or the point at infinity.
+ *  The coordinates are zero when unset, so that copying the point at infinity,
+ *  as Double does, never reads indeterminate values. */
 struct Jacobian {
-    Fe x;
-    Fe y;
-    Fe z;
+    Fe x{};
+    Fe y{};
+    Fe z{};
     bool infinity{true};
 };
 
