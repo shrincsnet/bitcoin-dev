@@ -32,10 +32,12 @@
 #include <test/util/random.h>
 #include <test/util/script.h>
 #include <test/util/transaction_utils.h>
+#include <tinyformat.h>
 #include <util/strencodings.h>
 #include <util/string.h>
 #include <validation.h>
 
+#include <algorithm>
 #include <functional>
 #include <map>
 #include <string>
@@ -1391,6 +1393,64 @@ BOOST_AUTO_TEST_CASE(spends_witness_prog)
         BOOST_CHECK(::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
         tx_spend.vin[0].scriptSig.clear();
         BOOST_CHECK(!::SpendsNonAnchorWitnessProg(CTransaction{tx_spend}, coins));
+    }
+}
+
+// The stack items of a spend through a leaf of version 0xc0, of Taproot and of P2MR, are standard
+// if each has at most MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE bytes, or at most
+// MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE bytes when the leaf script contains OP_CHECKSHRINCS*.
+// IsWitnessStandard only scans the script when an item lies between the two limits; the result must
+// be the same as applying the rule to every item.
+BOOST_AUTO_TEST_CASE(tapscript_stack_item_size_policy)
+{
+    CCoinsViewCache coins{&CoinsViewEmpty::Get()};
+    const std::vector<unsigned char> program(32, 0x01);
+    std::vector<unsigned char> control_block(33, 0x00);
+    control_block[0] = TAPROOT_LEAF_TAPSCRIPT;
+
+    struct Leaf {
+        std::string name;
+        CScript script;
+        bool checkshrincs;
+    };
+    const std::vector<unsigned char> d2_byte{0xd2};
+    const std::vector<Leaf> leaves{
+        {"plain", CScript{} << OP_DROP << OP_TRUE, false},
+        // The byte 0xd2 inside a push is data, not OP_CHECKSHRINCS.
+        {"0xd2 pushed", CScript{} << d2_byte << OP_2DROP << OP_TRUE, false},
+        {"OP_CHECKSHRINCS", CScript{} << OP_DROP << OP_TRUE << OP_CHECKSHRINCS, true},
+        {"OP_CHECKSHRINCSVERIFY", CScript{} << OP_CHECKSHRINCSVERIFY << OP_TRUE, true},
+        {"OP_CHECKSHRINCSADD", CScript{} << OP_0 << OP_CHECKSHRINCSADD, true},
+    };
+
+    constexpr size_t small{MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE};
+    constexpr size_t large{MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE};
+    const std::vector<std::vector<size_t>> stacks{
+        {}, {0}, {small}, {small + 1}, {large}, {large + 1},
+        {small, small + 1}, {small + 1, small}, {small, large + 1}, {large + 1, small},
+        {small + 1, large + 1}, {large + 1, small + 1}, {small + 1, small + 1, large},
+        {small, small, small, small}, {large, large},
+    };
+
+    for (const int version : {1, 2}) {
+        CMutableTransaction tx_create;
+        tx_create.vout.emplace_back(1000, GetScriptForDestination(WitnessUnknown{version, program}));
+        AddCoins(coins, CTransaction{tx_create}, 0, false);
+        for (const auto& leaf : leaves) {
+            const size_t limit{leaf.checkshrincs ? large : small};
+            for (const auto& sizes : stacks) {
+                CMutableTransaction tx_spend;
+                tx_spend.vin.emplace_back(COutPoint{tx_create.GetHash(), 0});
+                tx_spend.vout.emplace_back(500, CScript{} << OP_TRUE);
+                auto& stack{tx_spend.vin[0].scriptWitness.stack};
+                for (const size_t size : sizes) stack.emplace_back(size, 0x01);
+                stack.emplace_back(leaf.script.begin(), leaf.script.end());
+                stack.push_back(control_block);
+                const bool expected{std::ranges::all_of(sizes, [&](size_t s) { return s <= limit; })};
+                BOOST_CHECK_MESSAGE(::IsWitnessStandard(CTransaction{tx_spend}, coins) == expected,
+                                    strprintf("witness v%d, %s, %u items", version, leaf.name, sizes.size()));
+            }
+        }
     }
 }
 

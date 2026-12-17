@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
@@ -265,11 +266,10 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
 
 static_assert(MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
 
-/** The limit on the stack items of a spend through a leaf of version 0xc0 (BIP 342 tapscript), of
- *  Taproot or P2MR: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE, or, if the script contains OP_CHECKSHRINCS*
- *  (HashCover), MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE so that SHRINCS signatures relay. Before
- *  HashCover is active the opcodes are OP_SUCCESSx, which the script checks refuse as non-standard. */
-static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> script_bytes)
+/** Whether a leaf script of version 0xc0 (BIP 342 tapscript), of Taproot or P2MR, contains
+ *  OP_CHECKSHRINCS* (HashCover). Before HashCover is active the opcodes are OP_SUCCESSx, which the
+ *  script checks refuse as non-standard. */
+static bool ContainsCheckShrincs(std::span<const unsigned char> script_bytes)
 {
     const CScript script(script_bytes.begin(), script_bytes.end());
     CScript::const_iterator pc{script.begin()};
@@ -277,10 +277,29 @@ static unsigned int TapscriptStackItemLimit(std::span<const unsigned char> scrip
     while (pc < script.end()) {
         if (!script.GetOp(pc, opcode)) break;
         if (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD) {
-            return MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE;
+            return true;
         }
     }
-    return MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE;
+    return false;
+}
+
+/** Whether the stack items of a spend through a leaf of version 0xc0 (BIP 342 tapscript), of
+ *  Taproot or P2MR, are within the standard size: MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE, or, if the
+ *  script contains OP_CHECKSHRINCS*, MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE so that SHRINCS
+ *  signatures relay. Only an item of MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE + 1 to
+ *  MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE bytes depends on the script, so the script is copied and
+ *  scanned at most once, and only when the first such item is met. */
+static bool TapscriptStackItemsStandard(std::span<const std::vector<unsigned char>> items,
+                                        std::span<const unsigned char> script_bytes)
+{
+    std::optional<bool> checkshrincs;
+    for (const auto& item : items) {
+        if (item.size() <= MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE) continue;
+        if (item.size() > MAX_STANDARD_CHECKSHRINCS_STACK_ITEM_SIZE) return false;
+        if (!checkshrincs) checkshrincs = ContainsCheckShrincs(script_bytes);
+        if (!*checkshrincs) return false;
+    }
+    return true;
 }
 
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
@@ -362,10 +381,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                     }
                 }
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
-                    const unsigned int limit{TapscriptStackItemLimit(script)};
-                    for (const auto& item : stack) {
-                        if (item.size() > limit) return false;
-                    }
+                    if (!TapscriptStackItemsStandard(stack, script)) return false;
                 }
             }
         }
@@ -388,10 +404,7 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
                 if (control_block.empty()) return false; // Empty control block is invalid
                 if ((control_block[0] & TAPROOT_LEAF_MASK) == TAPROOT_LEAF_TAPSCRIPT) {
                     // Leaf version 0xc0 (aka Tapscript, see BIP 342)
-                    const unsigned int limit{TapscriptStackItemLimit(script)};
-                    for (const auto& item : stack) {
-                        if (item.size() > limit) return false;
-                    }
+                    if (!TapscriptStackItemsStandard(stack, script)) return false;
                 }
             } else if (stack.size() == 1) {
                 // Key path spend (1 stack element after removing optional annex)
