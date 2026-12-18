@@ -70,6 +70,7 @@ from test_framework.script import (
     SIGHASH_NONE,
     SIGHASH_SINGLE,
 )
+from test_framework.script_util import script_to_p2sh_script
 from test_framework.test_framework import (
     BitcoinTestFramework,
     SkipTest,
@@ -648,6 +649,25 @@ class P2MRTest(BitcoinTestFramework):
         self.confirm()
         self.ecc_spends_left = [(case, outpoint, spent) for case, (outpoint, spent) in zip(cases, funded)]
 
+    def test_p2sh_wrapped(self):
+        node = self.nodes[0]
+        self.log.info("A P2MR program in P2SH is not P2MR: anyone can spend it, in a block only")
+        redeem_script = self.tree.scriptPubKey
+        script_sig = CScript([bytes(redeem_script)])
+        funded = self.fund([script_to_p2sh_script(redeem_script)] * 2)
+        self.confirm()
+        leaf = self.tree.leaves["pqc_shrincs"]
+        # Through a leaf of the tree with no signature, which P2MR rejects, and with a witness that is no spend at all.
+        unsigned = self.spend(*funded[0], leaf, Case("no signature", "pqc_shrincs", lambda s: []))
+        garbage = self.spend(*funded[1], leaf, Case("garbage", "pqc_shrincs", lambda s: []))
+        garbage.wit.vtxinwit[0].scriptWitness.stack = [bytes(600)]
+        for tx in (unsigned, garbage):
+            tx.vin[0].scriptSig = script_sig
+            assert_raises_rpc_error(-26, NONSTD_WITNESS_VERSION, node.sendrawtransaction, tx.serialize().hex())
+        self.mine([unsigned, garbage])
+        for outpoint, _ in funded:
+            assert_equal(node.gettxout(outpoint.hash.to_bytes(32, "big").hex(), outpoint.n), None)
+
     def skip_test_if_missing_module(self):
         # The SHRINCS reference implementation relies on int.to_bytes() defaults
         # that Python 3.11 introduced.
@@ -674,6 +694,7 @@ class P2MRTest(BitcoinTestFramework):
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
+        self.test_p2sh_wrapped()
 
 
 if __name__ == '__main__':

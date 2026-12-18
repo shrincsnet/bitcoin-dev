@@ -4,6 +4,7 @@
 
 #include <addresstype.h>
 #include <chainparams.h>
+#include <coins.h>
 #include <core_io.h>
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
@@ -212,6 +213,63 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         }
     }
     BOOST_CHECK_GE(valid, 4U);
+}
+
+// Only a 32-byte witness v2 program that is not in P2SH is P2MR. The others stay anyone-can-spend,
+// and their spends nonstandard, as other unknown witness programs: the spend below, which P2MR
+// rejects, is valid there.
+BOOST_AUTO_TEST_CASE(other_v2_programs)
+{
+    // A tree of two leaves, spent through the leaf "OP_0", which leaves false on the stack.
+    const CScript leaf{CScript{} << OP_0};
+    const uint256 leaf_hash{ComputeTapleafHash(P2MR_LEAF_PQC, leaf)};
+    std::vector<unsigned char> control{P2MR_LEAF_PQC | 1};
+    control.insert(control.end(), uint256::ONE.begin(), uint256::ONE.end());
+    const uint256 root{ComputeP2MRMerkleRoot(control, leaf_hash)};
+    const std::vector<unsigned char> program{root.begin(), root.end()};
+    const std::vector<std::vector<unsigned char>> witness{{leaf.begin(), leaf.end()}, control};
+
+    const script_verify_flags consensus{CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR};
+    const script_verify_flags standard{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P2MR};
+    const std::string upgradable{ScriptErrorString(SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM)};
+
+    CCoinsViewCache coins{&CoinsViewEmpty::Get()};
+    uint32_t n{0};
+    // A spend of script_pubkey with this witness, and its output in coins.
+    const auto spend{[&](const CScript& script_pubkey, const CScript& script_sig, std::vector<std::vector<unsigned char>> stack) {
+        const CTxOut prevout{1000, script_pubkey};
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), n++}, script_sig);
+        tx.vin[0].scriptWitness.stack = std::move(stack);
+        tx.vout.emplace_back(900, CScript{} << OP_TRUE);
+        coins.AddCoin(tx.vin[0].prevout, Coin{prevout, 1, false}, false);
+        return std::pair{CTransaction{tx}, prevout};
+    }};
+    std::vector<std::vector<unsigned char>> with_annex{witness};
+    with_annex.push_back({ANNEX_TAG});
+
+    // As P2MR, the spend is invalid, and an annex is nonstandard.
+    const CScript p2mr{CScript{} << OP_2 << program};
+    const auto [native, native_prevout]{spend(p2mr, {}, witness)};
+    BOOST_CHECK_EQUAL(ScriptResult(native, native_prevout, consensus).value_or("valid"), ScriptErrorString(SCRIPT_ERR_EVAL_FALSE));
+    BOOST_CHECK(!IsWitnessStandard(spend(p2mr, {}, with_annex).first, coins));
+
+    // Programs of 31 and 33 bytes.
+    for (const auto& other : {std::vector<unsigned char>(program.begin(), program.end() - 1), [&] { auto p{program}; p.push_back(0); return p; }()}) {
+        const CScript script_pubkey{CScript{} << OP_2 << other};
+        const auto [tx, prevout]{spend(script_pubkey, {}, witness)};
+        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, consensus), other.size());
+        BOOST_CHECK_EQUAL(ScriptResult(tx, prevout, standard).value_or("valid"), upgradable);
+        BOOST_CHECK_MESSAGE(IsWitnessStandard(spend(script_pubkey, {}, with_annex).first, coins), other.size());
+    }
+
+    // The 32-byte program in P2SH.
+    const CScript p2sh{GetScriptForDestination(ScriptHash{p2mr})};
+    const CScript script_sig{CScript{} << std::vector<unsigned char>{p2mr.begin(), p2mr.end()}};
+    const auto [wrapped, wrapped_prevout]{spend(p2sh, script_sig, witness)};
+    BOOST_CHECK(!ScriptResult(wrapped, wrapped_prevout, consensus));
+    BOOST_CHECK_EQUAL(ScriptResult(wrapped, wrapped_prevout, standard).value_or("valid"), upgradable);
+    BOOST_CHECK(IsWitnessStandard(spend(p2sh, script_sig, with_annex).first, coins));
 }
 
 BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
