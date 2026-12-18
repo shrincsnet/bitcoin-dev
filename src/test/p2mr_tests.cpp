@@ -284,6 +284,47 @@ BOOST_AUTO_TEST_CASE(tripwire)
     // The marker of a tripped Tripwire is an outpoint of no transaction.
     BOOST_CHECK_EQUAL(GetP2MRTripwireMarker().n, 0U);
     BOOST_CHECK(!GetP2MRTripwireMarker().hash.IsNull());
+    // Nodes keep this outpoint in their UTXO set once the Tripwire trips, so it can never
+    // change: SHA256("P2MR/Tripwire/tripped"), output 0.
+    BOOST_CHECK_EQUAL(HexStr(GetP2MRTripwireMarker().hash.ToUint256()), "5877b6d69596a677e5c91a91555fcf663bdb18b6d4adb8612c3d1a89336b1211");
+}
+
+// As in tapscript (BIP 342), the stack must hold exactly one element at the end of a leaf script of
+// P2MR, and the limits of legacy scripts on their size and their number of opcodes do not apply.
+BOOST_AUTO_TEST_CASE(leaf_script_limits)
+{
+    // The result of a spend through a leaf of a tree of two leaves, with these elements below the script.
+    const auto spend{[](uint8_t leaf_version, const CScript& leaf, std::vector<std::vector<unsigned char>> stack) {
+        const uint256 leaf_hash{ComputeTapleafHash(leaf_version, leaf)};
+        std::vector<unsigned char> control{static_cast<unsigned char>(leaf_version | 1)};
+        control.insert(control.end(), uint256::ONE.begin(), uint256::ONE.end());
+        const uint256 root{ComputeP2MRMerkleRoot(control, leaf_hash)};
+        const CTxOut prevout{1000, CScript{} << OP_2 << std::vector<unsigned char>{root.begin(), root.end()}};
+        CMutableTransaction tx;
+        tx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), 0});
+        stack.emplace_back(leaf.begin(), leaf.end());
+        stack.push_back(control);
+        tx.vin[0].scriptWitness.stack = std::move(stack);
+        tx.vout.emplace_back(900, CScript{} << OP_TRUE);
+        return ScriptResult(CTransaction{tx}, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR).value_or("valid");
+    }};
+    for (const uint8_t leaf_version : {P2MR_LEAF_PQC, P2MR_LEAF_ECC}) {
+        BOOST_TEST_CONTEXT("leaf version " << int{leaf_version}) {
+            BOOST_CHECK_EQUAL(spend(leaf_version, CScript{} << OP_TRUE, {}), "valid");
+            BOOST_CHECK_EQUAL(spend(leaf_version, CScript{} << OP_TRUE, {{0x01}}), ScriptErrorString(SCRIPT_ERR_CLEANSTACK));
+            BOOST_CHECK_EQUAL(spend(leaf_version, CScript{} << OP_TRUE << OP_DROP, {}), ScriptErrorString(SCRIPT_ERR_CLEANSTACK));
+
+            CScript nops;
+            for (int i = 0; i <= MAX_OPS_PER_SCRIPT; ++i) nops << OP_NOP;
+            BOOST_CHECK_EQUAL(spend(leaf_version, nops << OP_TRUE, {}), "valid");
+
+            // Of the largest elements that the leaf version allows.
+            const size_t element_size{leaf_version == P2MR_LEAF_PQC ? MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE : MAX_SCRIPT_ELEMENT_SIZE};
+            CScript large;
+            while (large.size() <= MAX_SCRIPT_SIZE) large << std::vector<unsigned char>(element_size, 1) << OP_DROP;
+            BOOST_CHECK_EQUAL(spend(leaf_version, large << OP_TRUE, {}), "valid");
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
