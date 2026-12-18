@@ -90,8 +90,8 @@ bool IsLeafVersion0xc2Entry(const std::string& comment)
 
 /**
  * The shared vectors of the HashCover reference implementation, unchanged: src/test/data/
- * pq_script_assets.json of bitcoin-hashcover/bitcoin at 81b42da2ec52a6f0a7514cc5867e3a6d68ec232b
- * (branch p2mr-checkshrincs; sha256 c7c06f3b206dbc9cdab6c88ba3c9620e5bbba920b13ec8301441d441b4467642).
+ * pq_script_assets.json of bitcoin-hashcover/bitcoin at 4c336d64cf471d601f71f3a977fc706adaaaac28
+ * (branch p2mr-checkshrincs; sha256 94add2cb3418f610ce8e1c1971f7690fc0e0cdd23a5a82c767cae80fdb2018e0).
  *
  * Every entry runs as in the reference implementation: a valid spend stays valid under every
  * subset of its flags (each rule is a soft fork); an invalid one fails under every superset, with
@@ -99,25 +99,28 @@ bool IsLeafVersion0xc2Entry(const std::string& comment)
  * P2MR flag is P2MR with SCRIPT_VERIFY_P2MR_TAPSCRIPT here (its leaves of version 0xc0 as tapscript).
  *
  * The three entries that spend a P2MR leaf of version 0xc2 succeed in the reference, where 0xc2 is
- * undefined, and fail here, where it is the PQC leaf version: they are checked as such.
+ * undefined, and fail here, where it is the PQC leaf version: they are checked as such. The two
+ * checkshrincs/wsh entries, 0xd2 in a P2WSH script, require no deployment: the opcode is bad
+ * there with or without HashCover.
  */
 BOOST_AUTO_TEST_CASE(hashcover_script_assets)
 {
     SignatureCache cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     const auto combinations{VariedCombinations()};
     const UniValue tests{read_json(json_tests::hashcover_script_assets)};
-    BOOST_REQUIRE_EQUAL(tests.size(), 86U);
+    BOOST_REQUIRE_EQUAL(tests.size(), 104U);
     unsigned checkshrincs{0}, p2mr{0}, leaf_0xc2{0}, valid{0};
     for (const UniValue& test : tests.getValues()) {
         const std::string comment{test["comment"].get_str()};
         script_verify_flags required{SCRIPT_VERIFY_NONE};
         for (const UniValue& name : test["requires"].getValues()) required |= ParseReferenceFlags(name.get_str());
+        const bool wsh{comment.starts_with("checkshrincs/wsh")};
         if (comment.starts_with("p2mr/")) {
             BOOST_CHECK_MESSAGE(required & SCRIPT_VERIFY_P2MR, comment);
             ++p2mr;
         } else {
             BOOST_CHECK_MESSAGE(comment.starts_with("checkshrincs/"), comment);
-            BOOST_CHECK(required == SCRIPT_VERIFY_CHECKSHRINCS);
+            BOOST_CHECK_MESSAGE(required == (wsh ? SCRIPT_VERIFY_NONE : SCRIPT_VERIFY_CHECKSHRINCS), comment);
             ++checkshrincs;
         }
 
@@ -134,7 +137,7 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
         const script_verify_flags test_flags{ParseReferenceFlags(test["flags"].get_str())};
         const bool success{test.exists("success")};
         const UniValue& spend{success ? test["success"] : test["failure"]};
-        ScriptError err;
+        ScriptError err{SCRIPT_ERR_OK};
 
         if (IsLeafVersion0xc2Entry(comment)) {
             // Valid in the reference; here the leaf runs under the PQC leaf version's rules and
@@ -168,46 +171,56 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
             }
         }
         // Without HashCover the opcodes are OP_SUCCESSx: every spend of a P2TR leaf that contains one is valid.
-        if (!success && comment.starts_with("checkshrincs/") && test["error"].get_str() != "Push value size limit exceeded") {
+        if (!success && comment.starts_with("checkshrincs/") && !wsh && test["error"].get_str() != "Push value size limit exceeded") {
             BOOST_CHECK_MESSAGE(Verify(spend, mtx, prevouts, idx, test_flags & ~SCRIPT_VERIFY_CHECKSHRINCS, cache, err),
                                 comment + " (OP_SUCCESSx without HashCover): " + ScriptErrorString(err));
         }
-        // Without HashCover, a P2MR leaf of version 0xc0 is of an unknown version: every spend through one is valid.
+        // Without HashCover, a P2MR leaf of version 0xc0 is of an unknown version: every spend through one is
+        // valid, unless the witness has no leaf to reach (an empty witness, a bad control block, the wrong root).
         if (!success && comment.starts_with("p2mr/") && (test_flags & SCRIPT_VERIFY_P2MR_TAPSCRIPT) && test["error"].get_str().find("control") == std::string::npos &&
-            test["error"].get_str() != "Witness program hash mismatch") {
+            test["error"].get_str() != "Witness program hash mismatch" && test["error"].get_str() != "Witness program was passed an empty witness") {
             BOOST_CHECK_MESSAGE(Verify(spend, mtx, prevouts, idx, test_flags & ~(SCRIPT_VERIFY_P2MR_TAPSCRIPT | SCRIPT_VERIFY_CHECKSHRINCS), cache, err),
                                 comment + " (unknown leaf version without HashCover): " + ScriptErrorString(err));
         }
     }
-    BOOST_CHECK_EQUAL(checkshrincs, 60U);
-    BOOST_CHECK_EQUAL(p2mr, 26U);
+    BOOST_CHECK_EQUAL(checkshrincs, 75U);
+    BOOST_CHECK_EQUAL(p2mr, 29U);
     BOOST_CHECK_EQUAL(leaf_0xc2, 3U);
     BOOST_CHECK_GT(valid, 0U);
 }
 
-/** The large element rules are those of BIP 342 tapscript: the PQC leaf version of P2MR, whose
- *  elements may be up to MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE bytes, may still copy them. */
-BOOST_AUTO_TEST_CASE(large_elements_only_in_tapscript)
+/** The element limit of a script is for its initial stack and its pushes: 520 bytes, or 6000 in
+ *  the PQC leaf version of P2MR and in a tapscript that contains OP_CHECKSHRINCS*. It lives in
+ *  ScriptExecutionData, where ExecuteWitnessScript sets it; copies of an element are never
+ *  limited (bip-checkshrincs). */
+BOOST_AUTO_TEST_CASE(element_size_limit)
 {
     const std::vector<unsigned char> large(600, 0x07);
     const BaseSignatureChecker checker;
     const script_verify_flags flags{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT |
                                     SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
-    for (const CScript& script : {CScript{} << OP_DUP << OP_EQUAL,
-                                  CScript{} << OP_1 << OP_PICK << OP_2DROP,
-                                  CScript{} << OP_IFDUP << OP_2DROP << OP_1}) {
-        for (const SigVersion sigversion : {SigVersion::TAPSCRIPT, SigVersion::P2MR_PQC}) {
+    for (const SigVersion sigversion : {SigVersion::TAPSCRIPT, SigVersion::P2MR_PQC}) {
+        // Copies of a 600-byte element, whatever the limit.
+        for (const CScript& script : {CScript{} << OP_DUP << OP_EQUAL,
+                                      CScript{} << OP_1 << OP_PICK << OP_2DROP,
+                                      CScript{} << OP_IFDUP << OP_2DROP << OP_1}) {
             std::vector<std::vector<unsigned char>> stack{large};
             if (script[0] == OP_1) stack.push_back({0x01});
             ScriptExecutionData execdata;
-            ScriptError err;
-            const bool ok{EvalScript(stack, script, flags, checker, sigversion, execdata, &err)};
-            if (sigversion == SigVersion::TAPSCRIPT) {
-                BOOST_CHECK(!ok);
-                BOOST_CHECK_EQUAL(err, SCRIPT_ERR_LARGE_ELEMENT);
-            } else {
-                BOOST_CHECK_MESSAGE(ok, ScriptErrorString(err));
-            }
+            ScriptError err{SCRIPT_ERR_OK};
+            BOOST_CHECK_MESSAGE(EvalScript(stack, script, flags, checker, sigversion, execdata, &err), ScriptErrorString(err));
+        }
+        // A 600-byte push: over the limit unless it was raised.
+        const CScript push{CScript{} << large << OP_DROP << OP_1};
+        std::vector<std::vector<unsigned char>> stack;
+        ScriptExecutionData execdata;
+        ScriptError err{SCRIPT_ERR_OK};
+        BOOST_CHECK(!EvalScript(stack, push, flags, checker, sigversion, execdata, &err));
+        BOOST_CHECK_EQUAL(err, SCRIPT_ERR_PUSH_SIZE);
+        for (const unsigned int limit : {MAX_SHRINCS_SCRIPT_ELEMENT_SIZE, MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE}) {
+            stack.clear();
+            execdata.m_max_element_size = limit;
+            BOOST_CHECK_MESSAGE(EvalScript(stack, push, flags, checker, sigversion, execdata, &err), ScriptErrorString(err));
         }
     }
 }
@@ -222,7 +235,7 @@ BOOST_AUTO_TEST_CASE(opcodes_only_in_tapscript)
         for (const SigVersion sigversion : {SigVersion::BASE, SigVersion::WITNESS_V0, SigVersion::P2MR_PQC, SigVersion::P2MR_ECC}) {
             std::vector<std::vector<unsigned char>> stack{{0x01}, {0x01}, {0x01}};
             ScriptExecutionData execdata;
-            ScriptError err;
+            ScriptError err{SCRIPT_ERR_OK};
             BOOST_CHECK(!EvalScript(stack, CScript{} << op, flags, checker, sigversion, execdata, &err));
             BOOST_CHECK_EQUAL(err, SCRIPT_ERR_BAD_OPCODE);
         }
@@ -251,7 +264,7 @@ ScriptError SpendP2MR(const CScript& leaf_script, uint8_t leaf_version, std::vec
     const CTransaction tx{mtx};
     PrecomputedTransactionData txdata;
     txdata.Init(tx, {CTxOut{1000, spk}});
-    ScriptError err;
+    ScriptError err{SCRIPT_ERR_OK};
     VerifyScript(CScript{}, spk, &tx.vin[0].scriptWitness, flags, TransactionSignatureChecker{&tx, 0, 1000, txdata, MissingDataBehavior::FAIL}, &err);
     return err;
 }
@@ -294,11 +307,16 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
     BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, depth0, on | discourage), SCRIPT_ERR_OK);
     // The lowest bit of the control byte must still be set.
     BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, sibling, on, /*control_byte_xor=*/1), SCRIPT_ERR_P2MR_CONTROL_BIT);
-    // Tapscript's element rules in 0xc0; the PQC leaf version keeps its 6000-byte elements, which it may copy.
+    // Tapscript's element limits in 0xc0: 520 bytes, 6000 with OP_CHECKSHRINCS* in the script, which
+    // may be copied; the PQC leaf version keeps its 6000-byte elements in every script.
     const std::vector<unsigned char> large(600, 0x07);
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DROP << OP_TRUE, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_PUSH_SIZE);
     const CScript copy{CScript{} << OP_DUP << OP_EQUAL << OP_0 << OP_IF << OP_CHECKSHRINCS << OP_ENDIF};
-    BOOST_CHECK_EQUAL(SpendP2MR(copy, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_LARGE_ELEMENT);
+    BOOST_CHECK_EQUAL(SpendP2MR(copy, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_OK);
+    const std::vector<unsigned char> largest(MAX_SHRINCS_SCRIPT_ELEMENT_SIZE, 0x07);
+    const std::vector<unsigned char> too_large(MAX_SHRINCS_SCRIPT_ELEMENT_SIZE + 1, 0x07);
+    BOOST_CHECK_EQUAL(SpendP2MR(copy, TAPROOT_LEAF_TAPSCRIPT, {largest}, sibling, on), SCRIPT_ERR_OK);
+    BOOST_CHECK_EQUAL(SpendP2MR(copy, TAPROOT_LEAF_TAPSCRIPT, {too_large}, sibling, on), SCRIPT_ERR_PUSH_SIZE);
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DUP << OP_EQUAL, P2MR_LEAF_PQC, {large}, sibling, on), SCRIPT_ERR_OK);
 }
 

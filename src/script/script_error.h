@@ -90,11 +90,10 @@ typedef enum ScriptError_t
     SCRIPT_ERR_P2MR_SECP256K1_SIG,
     SCRIPT_ERR_P2MR_ECC_DISABLED,
 
-    /* HashCover: OP_CHECKSHRINCS* and large elements in tapscript (bip-checkshrincs) */
+    /* HashCover: OP_CHECKSHRINCS* in tapscript (bip-checkshrincs) */
     SCRIPT_ERR_SHRINCS_SIG_SIZE,
     SCRIPT_ERR_SHRINCS_SIG_HASHTYPE,
     SCRIPT_ERR_CHECKSHRINCSVERIFY,
-    SCRIPT_ERR_LARGE_ELEMENT,
 
     /* Constant scriptCode */
     SCRIPT_ERR_OP_CODESEPARATOR,

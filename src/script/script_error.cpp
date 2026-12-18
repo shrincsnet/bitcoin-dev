@@ -135,8 +135,6 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid SHRINCS signature hash type";
         case SCRIPT_ERR_CHECKSHRINCSVERIFY:
             return "Script failed an OP_CHECKSHRINCSVERIFY operation";
-        case SCRIPT_ERR_LARGE_ELEMENT:
-            return "Stack element over 520 bytes produced or left as the result";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

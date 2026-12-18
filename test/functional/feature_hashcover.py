@@ -13,12 +13,12 @@ script and a key of any other size is an unknown type: a non-empty signature
 passes, and relay rejects it. Unlike OP_CHECKSIG*, such a check costs no
 validation weight.
 
-In a tapscript that contains one of the opcodes, witness elements may be larger
-than 520 bytes; no opcode may produce such an element (copy or compute), moves
-and consumption are allowed, and the final element must not be one.
+In a tapscript that contains one of the opcodes, witness elements and pushes
+may be up to 6000 bytes instead of 520, and every opcode treats them as any
+other element.
 
 The cases after activation are those of feature_checkshrincs.py in the reference
-implementation (bitcoin-hashcover/bitcoin 81b42da2ec). Around them, this test
+implementation (bitcoin-hashcover/bitcoin 4c336d64cf). Around them, this test
 checks the activation of the hashcover deployment at height 1850, the height of
 SHRINCSnet, block by block and in the mempool, across a reorganization and a
 reindex, and that the leaf versions of P2MR (0xc2, 0xc4) are not changed.
@@ -110,12 +110,12 @@ FEE = 10_000
 CTX = b"bitcoin/tapscript"
 KEY_VERSION = 0x03
 LARGE = 600  # a witness element larger than MAX_SCRIPT_ELEMENT_SIZE (520)
+MAX_ELEMENT = 6000  # MAX_SHRINCS_SCRIPT_ELEMENT_SIZE
 
 ERR_SIG_SIZE = "Invalid SHRINCS signature size"
 ERR_HASHTYPE = "Invalid SHRINCS signature hash type"
 ERR_SIG = "Invalid SHRINCS signature"
 ERR_VERIFY = "Script failed an OP_CHECKSHRINCSVERIFY operation"
-ERR_LARGE = "Stack element over 520 bytes produced or left as the result"
 ERR_PUSH_SIZE = "Push value size limit exceeded"
 ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
@@ -265,7 +265,8 @@ class HashCoverTest(BitcoinTestFramework):
         mix_stateful, mix_stateful_charge = drain(sf_size, 75)
         mix_stateless, mix_stateless_charge = drain(5777, 750)
         big = bytes(range(256)) * 2 + b"\x07" * (LARGE - 512)
-        just520 = b"\x05" * 520
+        biggest = b"\x09" * MAX_ELEMENT
+        too_big = b"\x09" * (MAX_ELEMENT + 1)
         # Scripts with the opcode only in a branch that does not run: the element rules still apply.
         P = [OP_0, OP_IF, a.pk, OP_CHECKSHRINCS, OP_ENDIF]
         leaves = [
@@ -285,7 +286,7 @@ class HashCoverTest(BitcoinTestFramework):
             ("unknownadd", CScript([OP_0, unknown, OP_CHECKSHRINCSADD, OP_1, OP_NUMEQUAL])),
             ("xonly", CScript([xpk, OP_CHECKSHRINCS])),
             ("empty_key", CScript([b"", OP_CHECKSHRINCS])),
-            # Consumption and moves of large elements.
+            # Moves, copies and consumption of large elements.
             ("hash", CScript(P + [OP_SHA256, hashlib.sha256(big).digest(), OP_EQUAL])),
             ("size", CScript(P + [OP_SIZE, LARGE, OP_EQUALVERIFY, OP_DROP, OP_1])),
             ("drop", CScript(P + [OP_DROP, OP_1])),
@@ -296,7 +297,6 @@ class HashCoverTest(BitcoinTestFramework):
             ("2swap", CScript(P + [OP_2SWAP, OP_DROP, OP_DROP, OP_DROP])),
             ("2rot", CScript(P + [OP_2ROT, OP_DROP, OP_2DROP, OP_2DROP])),
             ("roll", CScript(P + [OP_1, OP_ROLL, OP_DROP])),
-            # Copies of large elements.
             ("dup", CScript(P + [OP_DUP, OP_EQUAL])),
             ("2dup", CScript(P + [OP_2DUP, OP_2DROP, OP_DROP])),
             ("3dup", CScript(P + [OP_3DUP, OP_2DROP, OP_2DROP, OP_DROP])),
@@ -305,9 +305,12 @@ class HashCoverTest(BitcoinTestFramework):
             ("pick", CScript(P + [OP_1, OP_PICK, OP_2DROP])),
             ("tuck", CScript(P + [OP_TUCK, OP_2DROP])),
             ("ifdup", CScript(P + [OP_IFDUP, OP_2DROP, OP_1])),
-            # The final element, and scripts without the opcodes.
+            # The final element, pushes, and scripts without the opcodes.
             ("final", CScript(P)),
+            ("push_max", CScript(P + [biggest, OP_SIZE, MAX_ELEMENT, OP_EQUALVERIFY, OP_DROP, OP_1])),
+            ("push_over", CScript(P + [too_big, OP_DROP, OP_1])),
             ("plain_drop", CScript([OP_DROP, OP_1])),
+            ("plain_push", CScript([big, OP_DROP, OP_1])),
             ("success_wins", CScript(P + [CScriptOp(0xbb)])),
         ]
         self.tap = taproot_construct(compute_xonly_pubkey(generate_privkey())[0], leaves)
@@ -318,7 +321,7 @@ class HashCoverTest(BitcoinTestFramework):
             ("other", CScript([OP_TRUE]), LEAF_VERSION_PQC),
         ])
         p2mr_utxos = self.fund(self.p2mr.scriptPubKey, 4)
-        self.utxos = self.fund(self.tap.scriptPubKey, 106)
+        self.utxos = self.fund(self.tap.scriptPubKey, 112)
 
         def sig(key, leaf, hash_type=0, **kwargs):
             key_version = kwargs.pop("key_version", KEY_VERSION)
@@ -373,7 +376,7 @@ class HashCoverTest(BitcoinTestFramework):
 
         self.log.info(f"Block {HASHCOVER_HEIGHT}: HashCover is active")
         self.block_submit([garbage_late], ERR_SIG_SIZE, "the garbage signature is now invalid")
-        self.block_submit([self.build("final", lambda tx, sp: [big])], ERR_LARGE, "so is a large final element")
+        self.block_submit([self.build("drop", lambda tx, sp: [too_big])], ERR_PUSH_SIZE, "so is a 6001-byte witness element")
         block_1850 = self.generate(self.nodes[1], 1, sync_fun=lambda: self.sync_blocks(self.connected))[0]
         assert valid_early.txid_hex in self.nodes[0].getblock(block_1850)["tx"]
         assert_equal(node.getblockcount(), HASHCOVER_HEIGHT)
@@ -448,24 +451,25 @@ class HashCoverTest(BitcoinTestFramework):
             return [a.sign(self.sighash(tx, sp, "hybrid")), sign_schnorr(sk, self.sighash(tx, sp, "hybrid", key_version=0), bytes(32))]
         self.attempt("hybrid", hybrid, None, "secp256k1 and SHRINCS in one script")
 
-        self.log.info("Large elements: consumption and moves")
+        self.log.info("Large elements: moves, copies and consumption")
         for leaf, stack in (("hash", [big]), ("size", [big]), ("drop", [big]), ("nip", [big, b"\x01"]),
                             ("swap", [big, b"\x01"]), ("alt", [big]), ("rot", [big, b"\x01", b"\x01"]),
                             ("2swap", [big, b"\x01", b"\x01", b"\x01"]), ("2rot", [big] + [b"\x01"] * 5),
-                            ("roll", [big, b"\x01"])):
+                            ("roll", [big, b"\x01"]), ("dup", [big]), ("2dup", [big, b"\x01"]),
+                            ("3dup", [big, b"\x01", b"\x01"]), ("over", [big, b"\x01"]),
+                            ("2over", [big, b"\x01", b"\x01", b"\x01"]), ("pick", [big, b"\x01"]),
+                            ("tuck", [b"\x01", big]), ("ifdup", [big])):
             self.attempt(leaf, lambda tx, sp: stack, None, f"{leaf} with a {LARGE}-byte element")
 
-        self.log.info("Large elements: copies")
-        for leaf, stack in (("dup", [big]), ("2dup", [big, b"\x01"]), ("3dup", [big, b"\x01", b"\x01"]),
-                            ("over", [big, b"\x01"]), ("2over", [big, b"\x01", b"\x01", b"\x01"]),
-                            ("pick", [big, b"\x01"]), ("tuck", [b"\x01", big]), ("ifdup", [big])):
-            self.attempt(leaf, lambda tx, sp: stack, ERR_LARGE, f"{leaf} of a {LARGE}-byte element")
-        self.attempt("dup", lambda tx, sp: [just520], None, "dup of a 520-byte element")
-
-        self.log.info("Large elements: the final element, and scripts without the opcodes")
-        self.attempt("final", lambda tx, sp: [big], ERR_LARGE, "large element left as the result")
-        self.attempt("final", lambda tx, sp: [just520], None, "520-byte element left as the result")
+        self.log.info("Large elements: the final element, the 6000-byte limit, and scripts without the opcodes")
+        self.attempt("final", lambda tx, sp: [big], None, "large element left as the result")
+        self.attempt("dup", lambda tx, sp: [biggest], None, f"dup of a {MAX_ELEMENT}-byte element")
+        self.attempt("drop", lambda tx, sp: [biggest], None, f"a {MAX_ELEMENT}-byte witness element")
+        self.attempt("drop", lambda tx, sp: [too_big], ERR_PUSH_SIZE, f"a {MAX_ELEMENT + 1}-byte witness element")
+        self.attempt("push_max", lambda tx, sp: [], None, f"a {MAX_ELEMENT}-byte push")
+        self.attempt("push_over", lambda tx, sp: [], ERR_PUSH_SIZE, f"a {MAX_ELEMENT + 1}-byte push")
         self.attempt("plain_drop", lambda tx, sp: [big], ERR_PUSH_SIZE, "no OP_CHECKSHRINCS*: the 520-byte limit stays")
+        self.attempt("plain_push", lambda tx, sp: [], ERR_PUSH_SIZE, "no OP_CHECKSHRINCS*: the 520-byte push limit stays")
         self.attempt("success_wins", lambda tx, sp: [big, big], None, "an undefined OP_SUCCESSx still succeeds")
 
         self.log.info("Relay (a SHRINCSnet policy): items of up to 5778 bytes in a tapscript with OP_CHECKSHRINCS*")

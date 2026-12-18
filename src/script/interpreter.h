@@ -155,7 +155,7 @@ enum class script_verify_flag_name : uint8_t {
     SCRIPT_VERIFY_P2MR_ECC_DISABLED,
 
     // HashCover: OP_CHECKSHRINCS* in BIP 342 tapscript (witness v1, leaf version 0xc0), and
-    // the large element rules of the tapscripts that contain them (bip-checkshrincs)
+    // the 6000-byte element limit of the tapscripts that contain them (bip-checkshrincs)
     SCRIPT_VERIFY_CHECKSHRINCS,
 
     // HashCover P2MR: leaves of version 0xc0 of P2MR (witness v2) run as BIP 342 tapscript, at
@@ -242,6 +242,12 @@ struct ScriptExecutionData
     bool m_annex_present;
     //! Hash of the annex data.
     uint256 m_annex_hash;
+
+    //! The largest initial stack element and push the script may have: MAX_SCRIPT_ELEMENT_SIZE,
+    //! MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR, or
+    //! MAX_SHRINCS_SCRIPT_ELEMENT_SIZE in a tapscript that contains OP_CHECKSHRINCS*
+    //! (bip-checkshrincs). ExecuteWitnessScript sets it. Copies have no limit of their own.
+    unsigned int m_max_element_size{MAX_SCRIPT_ELEMENT_SIZE};
 
     //! Whether m_validation_weight_left is initialized.
     bool m_validation_weight_left_init = false;

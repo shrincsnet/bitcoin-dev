@@ -371,6 +371,9 @@ static_assert(P2MR_ECC_KEY_SIZE == p521::PUBKEY_SIZE);
 static_assert(P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE == p521::PUBKEY_SIZE + XOnlyPubKey::size());
 //! The largest signature of the ECC leaf version, a P-521+secp256k1 one with a hash type, fits in a stack element.
 static_assert(SECP256K1_SCHNORR_SIGNATURE_SIZE + p521::SIGNATURE_SIZE + 1 <= MAX_SCRIPT_ELEMENT_SIZE);
+//! The largest SHRINCS signature, with its hash type, fits a stack element of a tapscript that
+//! contains OP_CHECKSHRINCS* (bip-checkshrincs).
+static_assert(shrincs::SIGNATURE_SIZE_MAX + 1 <= MAX_SHRINCS_SCRIPT_ELEMENT_SIZE);
 
 /** Whether scripts of this version follow the rules of BIP 342 tapscript, apart from
  *  those of their signature opcodes and limits listed with the version. */
@@ -379,7 +382,9 @@ static bool IsTapscriptLike(SigVersion sigversion)
     return sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::P2MR_PQC || sigversion == SigVersion::P2MR_ECC;
 }
 
-/** The maximum size of a stack element, and of a push, in scripts of this version. */
+/** The maximum size of an initial stack element, and of a push, in scripts of this version. A
+ *  tapscript that contains OP_CHECKSHRINCS* raises it to MAX_SHRINCS_SCRIPT_ELEMENT_SIZE
+ *  (bip-checkshrincs): see ExecuteWitnessScript. */
 static unsigned int MaxScriptElementSize(SigVersion sigversion)
 {
     return sigversion == SigVersion::P2MR_PQC ? MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE : MAX_SCRIPT_ELEMENT_SIZE;
@@ -452,17 +457,6 @@ static bool EvalChecksigP2MR(const valtype& sig, const valtype& pubkey, ScriptEx
         return true;
     }
     assert(false);
-}
-
-/** Whether an element of a BIP 342 tapscript is larger than MAX_SCRIPT_ELEMENT_SIZE. Only a
- *  tapscript that contains OP_CHECKSHRINCS* can hold one, from its initial stack; no opcode may
- *  produce one (HashCover, bip-checkshrincs), so the copy opcodes fail on them. Every other
- *  opcode's output is at most 520 bytes. A new opcode whose output can be large must fail the
- *  same way. The PQC leaf version of P2MR, whose elements may be up to
- *  MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE bytes, keeps its own rules: this is false there. */
-static bool IsLarge(SigVersion sigversion, const valtype& v)
-{
-    return sigversion == SigVersion::TAPSCRIPT && v.size() > MAX_SCRIPT_ELEMENT_SIZE;
 }
 
 /** Helper for OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and OP_CHECKSHRINCSADD (bip-checkshrincs).
@@ -595,7 +589,7 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
     int nOpCount = 0;
     bool fRequireMinimal = (flags & SCRIPT_VERIFY_MINIMALDATA) != 0;
     uint32_t opcode_pos = 0;
-    const unsigned int max_element_size{MaxScriptElementSize(sigversion)};
+    const unsigned int max_element_size{execdata.m_max_element_size};
     execdata.m_codeseparator_pos = 0xFFFFFFFFUL;
     execdata.m_codeseparator_pos_init = true;
 
@@ -874,7 +868,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-2);
                     valtype vch2 = stacktop(-1);
-                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -888,7 +881,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     valtype vch1 = stacktop(-3);
                     valtype vch2 = stacktop(-2);
                     valtype vch3 = stacktop(-1);
-                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2) || IsLarge(sigversion, vch3)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                     stack.push_back(vch3);
@@ -902,7 +894,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch1 = stacktop(-4);
                     valtype vch2 = stacktop(-3);
-                    if (IsLarge(sigversion, vch1) || IsLarge(sigversion, vch2)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch1);
                     stack.push_back(vch2);
                 }
@@ -937,10 +928,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (CastToBool(vch)) {
-                        if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
+                    if (CastToBool(vch))
                         stack.push_back(vch);
-                    }
                 }
                 break;
 
@@ -967,7 +956,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 1)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -987,7 +975,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-2);
-                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.push_back(vch);
                 }
                 break;
@@ -1004,12 +991,8 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-n-1);
-                    if (opcode == OP_ROLL) {
-                        // A move, not a copy: it may move a large element.
+                    if (opcode == OP_ROLL)
                         stack.erase(stack.end()-n-1);
-                    } else if (IsLarge(sigversion, vch)) {
-                        return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
-                    }
                     stack.push_back(vch);
                 }
                 break;
@@ -1041,7 +1024,6 @@ bool EvalScript(std::vector<std::vector<unsigned char> >& stack, const CScript& 
                     if (stack.size() < 2)
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     valtype vch = stacktop(-1);
-                    if (IsLarge(sigversion, vch)) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
                     stack.insert(stack.end()-2, vch);
                 }
                 break;
@@ -2201,9 +2183,11 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
 {
     std::vector<valtype> stack{stack_span.begin(), stack_span.end()};
 
-    // Whether the BIP 342 tapscript contains OP_CHECKSHRINCS*, anywhere: its initial stack may
-    // then hold elements larger than MAX_SCRIPT_ELEMENT_SIZE (bip-checkshrincs).
-    bool large_elements{false};
+    // The largest initial stack element and push: MAX_SCRIPT_ELEMENT_SIZE, or
+    // MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR, or
+    // MAX_SHRINCS_SCRIPT_ELEMENT_SIZE in a BIP 342 tapscript that contains OP_CHECKSHRINCS*,
+    // anywhere (bip-checkshrincs). EvalScript applies it to pushes.
+    execdata.m_max_element_size = MaxScriptElementSize(sigversion);
     if (IsTapscriptLike(sigversion)) {
         // OP_SUCCESSx processing overrides everything, including stack element size limits
         CScript::const_iterator pc = exec_script.begin();
@@ -2216,7 +2200,7 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
             // New opcodes will be listed here. May use a different sigversion to modify existing opcodes.
             if (sigversion == SigVersion::TAPSCRIPT && (flags & SCRIPT_VERIFY_CHECKSHRINCS) &&
                 (opcode == OP_CHECKSHRINCS || opcode == OP_CHECKSHRINCSVERIFY || opcode == OP_CHECKSHRINCSADD)) {
-                large_elements = true;
+                execdata.m_max_element_size = MAX_SHRINCS_SCRIPT_ELEMENT_SIZE;
                 continue;
             }
             if (IsOpSuccess(opcode)) {
@@ -2232,12 +2216,10 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
     }
 
     // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    // (MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR, and no limit in a
-    // tapscript that contains OP_CHECKSHRINCS*)
-    if (!large_elements) {
-        for (const valtype& elem : stack) {
-            if (elem.size() > MaxScriptElementSize(sigversion)) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
-        }
+    // (MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE in the PQC leaf version of P2MR, and
+    // MAX_SHRINCS_SCRIPT_ELEMENT_SIZE in a tapscript that contains OP_CHECKSHRINCS*)
+    for (const valtype& elem : stack) {
+        if (elem.size() > execdata.m_max_element_size) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
     }
 
     // Run the script interpreter.
@@ -2245,8 +2227,6 @@ static bool ExecuteWitnessScript(const std::span<const valtype>& stack_span, con
 
     // Scripts inside witness implicitly require cleanstack behaviour
     if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
-    // A large element is only ever an opcode's input, never the result (bip-checkshrincs).
-    if (IsLarge(sigversion, stack.back())) return set_error(serror, SCRIPT_ERR_LARGE_ELEMENT);
     if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
     return true;
 }

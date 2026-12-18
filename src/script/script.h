@@ -64,8 +64,9 @@ inline constexpr int64_t VALIDATION_WEIGHT_PER_SIGOP_PASSED{50};
 // Validation weight per OP_CHECKSHRINCS* check of a non-empty signature against
 // a SHRINCS key (HashCover, bip-checkshrincs), by its first (indicator) byte: a
 // stateless signature (SHRINCS_STATELESS_INDICATOR) or anything else, a stateful
-// one. Keys of other sizes cost none. A SHRINCS signature is at least 548 bytes
-// and cannot be copied, so a valid one always brings more budget than it costs.
+// one. Keys of other sizes cost none. A SHRINCS signature is at least 548 bytes,
+// so a check with a signature of its own brings more budget than it costs; one
+// that reuses a copy of it need not (see MAX_SHRINCS_SCRIPT_ELEMENT_SIZE).
 inline constexpr uint8_t SHRINCS_STATELESS_INDICATOR{255};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATEFUL{75};
 inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATELESS{750};
@@ -75,6 +76,10 @@ inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATELESS{750};
 inline constexpr size_t SHRINCS_TAPSCRIPT_PUBKEY_SIZE{48};
 // The key_version of the BIP 342 signature message of an OP_CHECKSHRINCS* signature.
 inline constexpr uint8_t SHRINCS_TAPSCRIPT_KEY_VERSION{0x03};
+// The largest initial stack element and push in a tapscript that contains OP_CHECKSHRINCS*
+// anywhere (bip-checkshrincs), in place of MAX_SCRIPT_ELEMENT_SIZE: room for the largest
+// SHRINCS signature with its hash type. Every opcode treats such an element as any other.
+inline constexpr unsigned int MAX_SHRINCS_SCRIPT_ELEMENT_SIZE{6000};
 
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};

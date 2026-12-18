@@ -237,7 +237,7 @@ script of leaf version `0xc0`, of Taproot (witness v1, `bc1p...`/`tb1p...`
 addresses) and of P2MR (witness v2).
 This branch implements its BIP draft, [bip-checkshrincs][bip-checkshrincs],
 following its reference implementation ([bitcoin-hashcover/bitcoin
-`81b42da2ec`][hashcover-ref]):
+`4c336d64cf`][hashcover-ref]):
 
 | Opcode | Value | Replaces |
 |---|---|---|
@@ -257,10 +257,11 @@ following its reference implementation ([bitcoin-hashcover/bitcoin
   when its indicator is 255 and 75 otherwise. Checks with other keys cost
   nothing.
 - A tapscript that contains one of the opcodes anywhere, even in a branch that
-  does not run, may have initial stack elements over 520 bytes. No opcode may
-  produce or copy one (`OP_DUP`, `OP_2DUP`, `OP_3DUP`, `OP_OVER`, `OP_2OVER`,
-  `OP_PICK`, `OP_TUCK`, `OP_IFDUP` fail on them); moves and consumption are
-  allowed, and the final stack element must not be one.
+  does not run, may have initial stack elements and pushes of up to **6000
+  bytes** in place of 520, room for the largest SHRINCS signature with its hash
+  type. Every opcode treats such an element as any other: it may be copied,
+  hashed, compared, and left as the final stack element. The 1000-element stack
+  limit is unchanged.
 
 **P2MR leaves of version `0xc0`.** HashCover's P2MR is BIP 360 0.13.0 as its
 reference implementation has it: leaves of version `0xc0` run BIP 342 tapscript at
@@ -276,7 +277,8 @@ P2MRs differ in the other leaf versions only:
 | any other | valid without running | valid without running |
 
 The leaf versions `0xc2` and `0xc4` keep their rules: `0xd2` to `0xd4` are still
-`OP_SUCCESSx` there, and `0xc2` still allows copies of its 6000-byte elements.
+`OP_SUCCESSx` there, and `0xc2` has its 6000-byte elements in every script, not
+only in those that contain the opcodes.
 The Tripwire disables the ECC leaf version (`0xc4`) alone: spends through
 leaves of version `0xc0`, which can be by secp256k1 keys alone, stay valid after
 it trips. HashCover does not have a Tripwire.
@@ -410,7 +412,7 @@ not offered.
 [design]: https://delvingbitcoin.org/t/design-for-a-bitcoin-cryptography-upgrade/3338
 [hashcover]: https://hashcover.org/
 [bip-checkshrincs]: https://github.com/bitcoin/bips/compare/master...bitcoin-hashcover:bips:p2mr-checkshrincs
-[hashcover-ref]: https://github.com/bitcoin-hashcover/bitcoin/tree/p2mr-checkshrincs
+[hashcover-ref]: https://github.com/bitcoin-hashcover/bitcoin/tree/4c336d64cf471d601f71f3a977fc706adaaaac28
 [leaves]: https://delvingbitcoin.org/t/separate-leaf-types-for-ecc-and-pqc-scripts/3288
 [bip360]: https://github.com/bitcoin/bips/blob/master/bip-0360.mediawiki
 [shrincs]: https://github.com/SHRINCS/shrincs-bip/blob/4a01ad55578d83931ffa4b29f6a8931691725a12/SHRINCS.md
