@@ -37,6 +37,11 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             bad[pos] ^= 1 << (pos % 8);
             BOOST_CHECK_MESSAGE(!p521::VerifySchnorr(msg, bad, pubkey), vec["comment"].get_str() << ", signature byte " << pos);
         }
+        // A zero byte inserted before s makes the signature invalid, though s
+        // still reads as the same number below n (FND-084722).
+        auto padded{sig};
+        padded.insert(padded.begin() + p521::ELEMENT_SIZE, 0);
+        BOOST_CHECK_MESSAGE(!p521::VerifySchnorr(msg, padded, pubkey), vec["comment"].get_str() << ", zero byte before s");
         auto other_msg{msg};
         other_msg.push_back(0);
         BOOST_CHECK(!p521::VerifySchnorr(other_msg, sig, pubkey));
@@ -50,11 +55,18 @@ BOOST_AUTO_TEST_CASE(pubkey_validity)
     // x = 0 is on the curve: b is a square.
     BOOST_CHECK(p521::IsValidPubKey(pubkey));
     BOOST_CHECK(!p521::IsValidPubKey(std::span{pubkey}.first(65)));
+    // So is a valid key with one more byte (FND-082258).
+    const std::vector<unsigned char> longer(p521::PUBKEY_SIZE + 1, 0);
+    BOOST_CHECK(!p521::IsValidPubKey(longer));
     BOOST_CHECK(!p521::IsValidPubKey({}));
     // p itself, and anything of 522 bits or more, is not a field element.
     std::vector<unsigned char> p(p521::PUBKEY_SIZE, 0xff);
     p[0] = 0x01;
     BOOST_CHECK(!p521::IsValidPubKey(p));
+    // p - 1, the largest field element, is one, and -1 is the X coordinate of a
+    // point: b + 2 is a square (FND-058418).
+    p[65] = 0xfe;
+    BOOST_CHECK(p521::IsValidPubKey(p));
     pubkey[0] = 0x02;
     BOOST_CHECK(!p521::IsValidPubKey(pubkey));
     // About half of all X coordinates are on the curve.
