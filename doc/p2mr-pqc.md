@@ -81,6 +81,11 @@ opcodes, `OP_SUCCESSx`, `OP_CHECKSIGADD`, no `OP_CHECKMULTISIG`, minimal
 with a non-empty signature. The signature message is that of BIP 342 (`ext_flag`
 1, with the tapleaf hash, which commits to the leaf version).
 
+As in BIP 342, a leaf script that contains an `OP_SUCCESSx` makes the spend
+valid before any other check: its initial stack may then hold more than 1000
+items, and elements over the size limit of the leaf version. Without one, an
+initial stack of more than 1000 items is invalid.
+
 ### The PQC leaf version (0xc2)
 
 The first byte of a public key is its type:

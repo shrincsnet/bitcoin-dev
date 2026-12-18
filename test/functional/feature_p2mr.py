@@ -57,6 +57,7 @@ from test_framework.script import (
     OP_0,
     OP_1,
     OP_2,
+    OP_2DROP,
     OP_CHECKMULTISIG,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
@@ -82,6 +83,8 @@ from test_framework.wallet import MiniWallet
 
 ACTIVATION_HEIGHT = 120
 AMOUNT = 100_000
+# The most items the initial stack of a tapscript may have (BIP 342).
+MAX_STACK_SIZE = 1000
 FEE = 20_000
 # A descriptor that anyone can spend, for the coinbase of blocks made with generateblock.
 ANYONE = "raw(51)"
@@ -102,6 +105,7 @@ ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty
 ERR_CHECKMULTISIG = "OP_CHECKMULTISIG(VERIFY) is not available in tapscript"
 ERR_ECC_DISABLED = "The ECC leaf version of P2MR is disabled"
 ERR_NULLFAIL = "Signature must be zero for failed CHECK(MULTI)SIG operation"
+ERR_STACK_SIZE = "Stack size limit exceeded"
 
 NONSTD_PUBKEY = "Public key version reserved for soft-fork upgrades"
 NONSTD_LEAF_VERSION = "Taproot version reserved for soft-fork upgrades"
@@ -245,6 +249,7 @@ class P2MRTest(BitcoinTestFramework):
             ("pqc_long_push", CScript([bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE + 1), OP_DROP, OP_TRUE]), pqc),
             ("pqc_checkmultisig", CScript([OP_0, OP_0, OP_0, OP_CHECKMULTISIG, OP_DROP, OP_TRUE]), pqc),
             ("pqc_op_success", CScript(b"\x50"), pqc),
+            ("pqc_drop_1000", CScript([OP_2DROP] * (MAX_STACK_SIZE // 2) + [OP_TRUE]), pqc),
             ("ecc_p521", CScript([self.p521_pubkey1, OP_CHECKSIG]), ecc),
             ("ecc_2of2", CScript([self.p521_pubkey1, OP_CHECKSIGVERIFY, self.p521_pubkey2, OP_CHECKSIG]), ecc),
             ("ecc_not", CScript([self.p521_pubkey1, OP_CHECKSIG, OP_NOT]), ecc),
@@ -259,6 +264,8 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
             ("ecc_drop", CScript([OP_DROP, OP_TRUE]), ecc),
             ("ecc_true", CScript([OP_TRUE]), ecc),
+            ("ecc_op_success", CScript(b"\x50"), ecc),
+            ("ecc_drop_1000", CScript([OP_2DROP] * (MAX_STACK_SIZE // 2) + [OP_TRUE]), ecc),
             ("tapscript", CScript([OP_0]), 0xc0),
             ("unknown_leaf_version", CScript([OP_0]), 0xc6),
         ])
@@ -411,6 +418,11 @@ class P2MRTest(BitcoinTestFramework):
             Case("push of 6001 bytes", "pqc_long_push", lambda s: [], ERR_PUSH_SIZE),
             Case("OP_CHECKMULTISIG", "pqc_checkmultisig", lambda s: [], ERR_CHECKMULTISIG),
             Case("OP_SUCCESS", "pqc_op_success", lambda s: [], nonstandard=NONSTD_OP_SUCCESS),
+            # The initial stack holds at most 1000 items, but OP_SUCCESSx makes the spend valid before
+            # that limit is checked, as in BIP 342 (FND-065303, FND-065310).
+            Case("initial stack of 1000 items", "pqc_drop_1000", lambda s: [b""] * MAX_STACK_SIZE),
+            Case("initial stack of 1001 items", "pqc_drop_1000", lambda s: [b""] * (MAX_STACK_SIZE + 1), ERR_STACK_SIZE),
+            Case("OP_SUCCESS, initial stack of 1001 items", "pqc_op_success", lambda s: [b""] * (MAX_STACK_SIZE + 1), nonstandard=NONSTD_OP_SUCCESS),
             # The ECC leaf version.
             Case("P-521", "ecc_p521", ecc(), ecc=True),
             Case("P-521, SIGHASH_ALL", "ecc_p521", ecc(hash_type=ALL), ecc=True),
@@ -464,6 +476,10 @@ class P2MRTest(BitcoinTestFramework):
             Case("stack element of 520 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(520)], nonstandard=NONSTD_WITNESS, ecc=True),
             Case("stack element of 521 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(521)], ERR_PUSH_SIZE, nonstandard=NONSTD_WITNESS, ecc=True),
             Case("no signature in the ECC leaf version", "ecc_true", lambda s: [], ecc=True),
+            Case("OP_SUCCESS in the ECC leaf version", "ecc_op_success", lambda s: [], nonstandard=NONSTD_OP_SUCCESS, ecc=True),
+            Case("initial stack of 1000 items in the ECC leaf version", "ecc_drop_1000", lambda s: [b""] * MAX_STACK_SIZE, ecc=True),
+            Case("initial stack of 1001 items in the ECC leaf version", "ecc_drop_1000", lambda s: [b""] * (MAX_STACK_SIZE + 1), ERR_STACK_SIZE, ecc=True),
+            Case("OP_SUCCESS, initial stack of 1001 items in the ECC leaf version", "ecc_op_success", lambda s: [b""] * (MAX_STACK_SIZE + 1), nonstandard=NONSTD_OP_SUCCESS, ecc=True),
             # Other leaf versions.
             Case("leaf version 0xc0 is undefined", "tapscript", lambda s: [], nonstandard=NONSTD_LEAF_VERSION),
             Case("leaf version 0xc6 is undefined", "unknown_leaf_version", lambda s: [], nonstandard=NONSTD_LEAF_VERSION),
