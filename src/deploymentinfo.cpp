@@ -33,6 +33,8 @@ std::string DeploymentName(Consensus::BuriedDeployment dep)
         return "p2mr";
     case Consensus::DEPLOYMENT_HASHCOVER:
         return "hashcover";
+    case Consensus::DEPLOYMENT_P521:
+        return "p521";
     } // no default case, so the compiler can warn about missing cases
     return "";
 }
@@ -53,6 +55,8 @@ std::optional<Consensus::BuriedDeployment> GetBuriedDeployment(const std::string
         return Consensus::BuriedDeployment::DEPLOYMENT_P2MR;
     } else if (name == "hashcover") {
         return Consensus::BuriedDeployment::DEPLOYMENT_HASHCOVER;
+    } else if (name == "p521") {
+        return Consensus::BuriedDeployment::DEPLOYMENT_P521;
     }
     return std::nullopt;
 }

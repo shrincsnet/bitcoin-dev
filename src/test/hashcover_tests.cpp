@@ -11,6 +11,7 @@
 #include <script/sigcache.h>
 #include <streams.h>
 #include <test/data/hashcover_script_assets.json.h>
+#include <test/data/p521_tapscript_vectors.json.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
 #include <util/strencodings.h>
@@ -28,7 +29,7 @@ namespace {
 
 /** Flags whose presence changes these spends. The others are always as the entry lists them. */
 constexpr script_verify_flags VARIED{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT |
-                                     SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
+                                     SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT | SCRIPT_VERIFY_P521};
 
 /** The reference implementation's P2MR flag: here P2MR, and its leaves of version 0xc0 as tapscript. */
 constexpr script_verify_flags REFERENCE_P2MR{SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_TAPSCRIPT};
@@ -45,7 +46,7 @@ script_verify_flags ParseReferenceFlags(const std::string& names)
 std::vector<script_verify_flags> VariedCombinations()
 {
     const script_verify_flags bits[]{SCRIPT_VERIFY_P2SH, SCRIPT_VERIFY_WITNESS, SCRIPT_VERIFY_TAPROOT,
-                                     SCRIPT_VERIFY_P2MR, SCRIPT_VERIFY_CHECKSHRINCS, SCRIPT_VERIFY_P2MR_TAPSCRIPT};
+                                     SCRIPT_VERIFY_P2MR, SCRIPT_VERIFY_CHECKSHRINCS, SCRIPT_VERIFY_P2MR_TAPSCRIPT, SCRIPT_VERIFY_P521};
     std::vector<script_verify_flags> ret;
     for (unsigned i = 0; i < (1u << std::size(bits)); ++i) {
         script_verify_flags f{SCRIPT_VERIFY_NONE};
@@ -105,8 +106,13 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
 {
     SignatureCache cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     const auto combinations{VariedCombinations()};
-    const UniValue tests{read_json(json_tests::hashcover_script_assets)};
+    UniValue tests{read_json(json_tests::hashcover_script_assets)};
     BOOST_REQUIRE_EQUAL(tests.size(), 86U);
+    // Entries requiring P521 from rbitcoin-org/bitcoin 823292296d5f9aa67df697d483589313d7bb5458,
+    // src/test/data/pq_script_assets.json. This includes five P2MR spends.
+    const UniValue p521{read_json(json_tests::p521_tapscript_vectors)};
+    BOOST_REQUIRE_EQUAL(p521.size(), 49U);
+    tests.push_backV(p521.getValues());
     unsigned checkshrincs{0}, p2mr{0}, leaf_0xc2{0}, valid{0};
     for (const UniValue& test : tests.getValues()) {
         const std::string comment{test["comment"].get_str()};
@@ -115,6 +121,8 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
         if (comment.starts_with("p2mr/")) {
             BOOST_CHECK_MESSAGE(required & SCRIPT_VERIFY_P2MR, comment);
             ++p2mr;
+        } else if (comment.starts_with("p521/")) {
+            BOOST_CHECK(required == SCRIPT_VERIFY_P521);
         } else {
             BOOST_CHECK_MESSAGE(comment.starts_with("checkshrincs/"), comment);
             BOOST_CHECK(required == SCRIPT_VERIFY_CHECKSHRINCS);
@@ -153,7 +161,7 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
         if (!success) {
             BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
                                 comment + ": " + ScriptErrorString(err));
-            const script_verify_flags deployments{REFERENCE_P2MR | SCRIPT_VERIFY_CHECKSHRINCS};
+            const script_verify_flags deployments{REFERENCE_P2MR | SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P521};
             BOOST_CHECK_MESSAGE(!Verify(spend, mtx, prevouts, idx, test_flags & ~(deployments & ~required), cache, err), comment + " (only required deployments)");
             BOOST_CHECK_MESSAGE(ScriptErrorString(err).find(test["error"].get_str()) != std::string::npos,
                                 comment + " (only required deployments): " + ScriptErrorString(err));
@@ -180,7 +188,7 @@ BOOST_AUTO_TEST_CASE(hashcover_script_assets)
         }
     }
     BOOST_CHECK_EQUAL(checkshrincs, 60U);
-    BOOST_CHECK_EQUAL(p2mr, 26U);
+    BOOST_CHECK_EQUAL(p2mr, 31U);
     BOOST_CHECK_EQUAL(leaf_0xc2, 3U);
     BOOST_CHECK_GT(valid, 0U);
 }
@@ -300,7 +308,7 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DUP << OP_EQUAL, P2MR_LEAF_PQC, {large}, sibling, on), SCRIPT_ERR_OK);
 }
 
-/** SHRINCSnet activates HashCover at height 1850. No other network does, unless told to. */
+/** Default activation heights for the SHRINCSnet signet challenge and their overrides. */
 BOOST_AUTO_TEST_CASE(activation_height)
 {
     constexpr int NEVER{std::numeric_limits<int>::max()};
@@ -312,17 +320,24 @@ BOOST_AUTO_TEST_CASE(activation_height)
     const auto params{CChainParams::SigNet(shrincsnet)};
     BOOST_CHECK_EQUAL(params->GetConsensus().HashCoverHeight, 1850);
     BOOST_CHECK_EQUAL(params->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_HASHCOVER), 1850);
+    BOOST_CHECK_EQUAL(params->GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_P521), 7000);
 
-    // -testactivationheight still moves it, on SHRINCSnet as anywhere.
+    // Each deployment can be overridden independently.
     shrincsnet.dep_opts.activation_heights[Consensus::DEPLOYMENT_HASHCOVER] = 2000;
+    shrincsnet.dep_opts.activation_heights[Consensus::DEPLOYMENT_P521] = 2100;
+    BOOST_CHECK_EQUAL(CChainParams::SigNet(shrincsnet)->GetConsensus().P521Height, 2100);
     BOOST_CHECK_EQUAL(CChainParams::SigNet(shrincsnet)->GetConsensus().HashCoverHeight, 2000);
 
     CChainParams::SigNetOptions other;
     other.challenge = std::vector<uint8_t>{OP_TRUE};
     BOOST_CHECK_EQUAL(CChainParams::SigNet(other)->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::SigNet(other)->GetConsensus().P521Height, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::SigNet()->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::SigNet()->GetConsensus().P521Height, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::Main()->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::Main()->GetConsensus().P521Height, NEVER);
     BOOST_CHECK_EQUAL(CChainParams::RegTest(CChainParams::RegTestOptions{})->GetConsensus().HashCoverHeight, NEVER);
+    BOOST_CHECK_EQUAL(CChainParams::RegTest(CChainParams::RegTestOptions{})->GetConsensus().P521Height, NEVER);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

@@ -1141,6 +1141,9 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
         scriptVerifyFlags |= HASHCOVER_SCRIPT_VERIFY_FLAGS;
     }
+    if (DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_P521)) {
+        scriptVerifyFlags |= SCRIPT_VERIFY_P521;
+    }
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2300,6 +2303,9 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // and P2MR leaves of version 0xc0 as tapscript (BIP 360 0.13.0)
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_HASHCOVER)) {
         flags |= SCRIPT_VERIFY_CHECKSHRINCS | SCRIPT_VERIFY_P2MR_TAPSCRIPT;
+    }
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_P521)) {
+        flags |= SCRIPT_VERIFY_P521;
     }
 
     return flags;

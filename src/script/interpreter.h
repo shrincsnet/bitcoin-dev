@@ -158,6 +158,9 @@ enum class script_verify_flag_name : uint8_t {
     // every depth of the tree (BIP 360 0.13.0). The leaf versions 0xc2 and 0xc4 keep their rules.
     SCRIPT_VERIFY_P2MR_TAPSCRIPT,
 
+    // Verify 66-byte keys in BIP 342 tapscript (bip-p521-tapscript).
+    SCRIPT_VERIFY_P521,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -375,6 +378,12 @@ public:
         return false;
     }
 
+    /** Check a non-empty signature under a packed66 tapscript key (bip-p521-tapscript). */
+    virtual bool CheckP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
     virtual bool CheckLockTime(const CScriptNum& nLockTime) const
     {
          return false;
@@ -398,7 +407,7 @@ enum class MissingDataBehavior
 };
 
 /** Compute the signature message of BIP 341, with the extension of BIP 342 for scripts.
- *  key_version is part of that extension: it is zero in BIP 342 tapscript. */
+ *  key_version is part of that extension: it is zero for BIP 340 keys, 0x03 for SHRINCS and 0x04 for packed P-521 in tapscript. */
 template<typename T>
 bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache, MissingDataBehavior mdb, uint8_t key_version = 0);
 
@@ -421,6 +430,7 @@ protected:
     /** Verify a SHRINCS signature (without hash type) of a tapscript signature hash, with the
      *  context "bitcoin/tapscript" (bip-checkshrincs). */
     virtual bool VerifyShrincsTapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
+    virtual bool VerifyP521TapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
 
 public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(nullptr) {}
@@ -429,6 +439,7 @@ public:
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckP2MRSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -462,6 +473,11 @@ public:
     bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
     {
         return m_checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror);
+    }
+
+    bool CheckP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckP521Signature(sig, pubkey, sigversion, execdata, serror);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

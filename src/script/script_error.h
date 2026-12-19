@@ -95,6 +95,11 @@ typedef enum ScriptError_t
     SCRIPT_ERR_CHECKSHRINCSVERIFY,
     SCRIPT_ERR_LARGE_ELEMENT,
 
+    /* Packed P-521 keys in tapscript (bip-p521-tapscript) */
+    SCRIPT_ERR_P521_SIG_SIZE,
+    SCRIPT_ERR_P521_SIG_HASHTYPE,
+    SCRIPT_ERR_P521_TAPSCRIPT_SIG,
+
     /* Constant scriptCode */
     SCRIPT_ERR_OP_CODESEPARATOR,
     SCRIPT_ERR_SIG_FINDANDDELETE,

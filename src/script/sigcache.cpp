@@ -10,9 +10,11 @@
 #include <pubkey.h>
 #include <random.h>
 #include <script/interpreter.h>
+#include <script/script.h>
 #include <uint256.h>
 #include <util/log.h>
 
+#include <cassert>
 #include <mutex>
 #include <shared_mutex>
 #include <utility>
@@ -42,6 +44,10 @@ SignatureCache::SignatureCache(const size_t max_size_bytes)
     static constexpr unsigned char PADDING_SHRINCS_TAPSCRIPT[32] = {'H'};
     m_salted_hasher_shrincs_tapscript.Write(nonce.begin(), 32);
     m_salted_hasher_shrincs_tapscript.Write(PADDING_SHRINCS_TAPSCRIPT, 32);
+    // Packed66 tapscript signatures use a different scheme from the x-only P2MR entries ('P').
+    static constexpr unsigned char PADDING_P521_TAPSCRIPT[32] = {'T'};
+    m_salted_hasher_p521_tapscript.Write(nonce.begin(), 32);
+    m_salted_hasher_p521_tapscript.Write(PADDING_P521_TAPSCRIPT, 32);
 
     const auto [num_elems, approx_size_bytes] = setValid.setup_bytes(max_size_bytes);
     LogInfo("Using %zu MiB out of %zu MiB requested for signature cache, able to store %zu elements",
@@ -83,6 +89,13 @@ void SignatureCache::ComputeEntryShrincsTapscript(uint256& entry, const uint256&
 {
     // The key is 48 bytes: the signature, of variable length, is last.
     CSHA256 hasher = m_salted_hasher_shrincs_tapscript;
+    hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
+}
+
+void SignatureCache::ComputeEntryP521Tapscript(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const
+{
+    assert(pubkey.size() == P521_TAPSCRIPT_PUBKEY_SIZE && sig.size() == P521_TAPSCRIPT_SIGNATURE_SIZE);
+    CSHA256 hasher = m_salted_hasher_p521_tapscript;
     hasher.Write(hash.begin(), 32).Write(pubkey.data(), pubkey.size()).Write(sig.data(), sig.size()).Finalize(entry.begin());
 }
 
@@ -147,6 +160,16 @@ bool CachingTransactionSignatureChecker::VerifyShrincsTapscriptSignature(std::sp
     m_signature_cache.ComputeEntryShrincsTapscript(entry, sighash, sig, pubkey);
     if (m_signature_cache.Get(entry, !store)) return true;
     if (!TransactionSignatureChecker::VerifyShrincsTapscriptSignature(sig, pubkey, sighash)) return false;
+    if (store) m_signature_cache.Set(entry);
+    return true;
+}
+
+bool CachingTransactionSignatureChecker::VerifyP521TapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    uint256 entry;
+    m_signature_cache.ComputeEntryP521Tapscript(entry, sighash, sig, pubkey);
+    if (m_signature_cache.Get(entry, !store)) return true;
+    if (!TransactionSignatureChecker::VerifyP521TapscriptSignature(sig, pubkey, sighash)) return false;
     if (store) m_signature_cache.Set(entry);
     return true;
 }

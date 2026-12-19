@@ -37,8 +37,9 @@ enum BuriedDeployment : int16_t {
     // HashCover: OP_CHECKSHRINCS* and large witness elements in BIP 342 tapscript (bip-checkshrincs),
     // and P2MR leaves of version 0xc0 run as tapscript (BIP 360 0.13.0).
     DEPLOYMENT_HASHCOVER,
+    DEPLOYMENT_P521,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_HASHCOVER; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_P521; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -123,6 +124,8 @@ struct Params {
      * version 0xc0 run as tapscript, at every depth (BIP 360 0.13.0). Not deployed on any
      * network by default: set the height with -testactivationheight=hashcover@<height>. */
     int HashCoverHeight{std::numeric_limits<int>::max()};
+    /** P-521 keys in tapscript (bip-p521-tapscript). Opt in with -testactivationheight=p521@<height>. */
+    int P521Height{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -172,6 +175,8 @@ struct Params {
             return P2MRHeight;
         case DEPLOYMENT_HASHCOVER:
             return HashCoverHeight;
+        case DEPLOYMENT_P521:
+            return P521Height;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

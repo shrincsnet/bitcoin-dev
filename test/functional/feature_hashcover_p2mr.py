@@ -27,7 +27,7 @@ from test_framework.blocktools import (
     create_block,
     create_coinbase,
 )
-from test_framework.crypto import shrincs
+from test_framework.crypto import p521_tapscript, shrincs
 from test_framework.key import (
     TaggedHash,
     compute_xonly_pubkey,
@@ -49,6 +49,7 @@ from test_framework.script import (
     OP_2,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
+    OP_CHECKSIGVERIFY,
     OP_CHECKSHRINCS,
     OP_DROP,
     OP_FALSE,
@@ -62,6 +63,7 @@ from test_framework.util import assert_equal
 from test_framework.wallet import MiniWallet
 
 HASHCOVER_HEIGHT = 1850
+P521_HEIGHT = 7000
 AMOUNT = 100_000
 FEE = 10_000
 
@@ -305,6 +307,61 @@ class HashCoverP2MRTest(BitcoinTestFramework):
         assert_equal(res["reject-reason"], "bad-witness-nonstandard")
         res = self.mempool(self.build(utxos, tree, "future", lambda tx, sp: []))
         assert not res["allowed"] and NONSTD_LEAF_VERSION in res["reject-reason"], res
+
+        self.p521_keys()
+
+    def p521_keys(self):
+        """Exercise both leaves across the independent P-521 tapscript activation."""
+        node = self.nodes[0]
+        assert "p521" not in node.getdeploymentinfo()["deployments"]
+        self.restart_node(0, self.extra_args[0] + [f"-testactivationheight=p521@{P521_HEIGHT}"])
+        primary = (3).to_bytes(66, "big")
+        backup = (4).to_bytes(66, "big")
+        sk = generate_privkey()
+        pk = compute_xonly_pubkey(sk)[0]
+        sh_sk, sh_pk = shrincs.shrincs_keygen(hashlib.sha384(b"p521").digest(), bytes([0, 4]))
+        tree = Tree([
+            ("primary", CScript([p521_tapscript.pubkey_gen(primary), OP_CHECKSIG])),
+            ("backup", CScript([pk, OP_CHECKSIGVERIFY, p521_tapscript.pubkey_gen(backup), OP_CHECKSIGVERIFY,
+                                sh_pk, OP_CHECKSHRINCS])),
+        ])
+        utxos = self.fund(tree, 4)
+
+        def single(tx, spent):
+            return [p521_tapscript.sign(self.sighash(tx, spent, tree, "primary", key_version=4), primary)]
+
+        def triple(tx, spent):
+            def digest(version):
+                return self.sighash(tx, spent, tree, "backup", key_version=version)
+            return [shrincs.shrincs_sign(digest(3), b"bitcoin/tapscript", sh_sk, None, None),
+                    p521_tapscript.sign(digest(4), backup), sign_schnorr(sk, digest(0), bytes(32))]
+
+        self.mine_to(P521_HEIGHT - 2)
+        valid = self.build(utxos, tree, "primary", single)
+        assert not node.getdeploymentinfo()["deployments"]["p521"]["active"]
+        assert "Public key version reserved" in self.mempool(valid)["reject-reason"]
+        self.attempt(utxos, tree, "primary", lambda tx, sp: [bytes(132)], None, "unknown key before activation")
+
+        assert_equal(node.getdeploymentinfo()["deployments"]["p521"], {"type": "buried", "active": True, "height": P521_HEIGHT})
+        assert self.mempool(valid)["allowed"]
+        invalid = self.build(utxos, tree, "primary", lambda tx, sp: [bytes(132)])
+        assert "Invalid P-521 signature" in self.mempool(invalid)["reject-reason"]
+        self.block_submit([invalid], "Invalid P-521 signature", "bad signature at activation")
+        invalid.wit.vtxinwit[0].scriptWitness.stack[0] = bytes(134)
+        assert_equal(self.mempool(invalid)["reject-reason"], "bad-witness-nonstandard")
+        self.block_submit([invalid], "Invalid P-521 signature size", "oversized signature at activation")
+        self.block_submit([valid], None, "P-521 at activation")
+        assert "P521" in node.getdeploymentinfo()["script_flags"]
+
+        mixed = self.build(utxos, tree, "backup", triple)
+        stack = mixed.wit.vtxinwit[0].scriptWitness.stack
+        for i, error in enumerate([ERR_SHRINCS_SIG, "Invalid P-521 signature", ERR_SIG]):
+            sig = stack[i]
+            stack[i] = sig[:-1] + bytes([sig[-1] ^ 1])
+            self.block_submit([mixed], error, "each of the three signatures is required")
+            stack[i] = sig
+        assert self.mempool(mixed)["allowed"]
+        self.block_submit([mixed], None, "secp256k1, packed P-521 and stateless SHRINCS")
 
     def mine_to(self, height):
         node = self.nodes[0]

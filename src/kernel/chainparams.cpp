@@ -98,6 +98,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_HASHCOVER:
             consensus.HashCoverHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_P521:
+            consensus.P521Height = int{height};
+            break;
         }
     }
 
@@ -501,10 +504,9 @@ public:
             };
             LogInfo("Signet with challenge %s", HexStr(bin));
             if (bin == SHRINCSNET_SIGNET_CHALLENGE) {
-                // SHRINCSnet activates HashCover (OP_CHECKSHRINCS*, bip-checkshrincs) at a fixed
-                // height, whatever the configuration says. -testactivationheight can still move it.
+                // SHRINCSnet defaults. ApplyDeploymentOptions handles -testactivationheight overrides.
                 consensus.HashCoverHeight = SHRINCSNET_HASHCOVER_HEIGHT;
-                LogInfo("SHRINCSnet: HashCover (OP_CHECKSHRINCS*) is active from height %d", SHRINCSNET_HASHCOVER_HEIGHT);
+                consensus.P521Height = SHRINCSNET_P521_HEIGHT;
             }
         }
 
@@ -537,6 +539,10 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY].period = 2016;
 
         ApplyDeploymentOptions(options.dep_opts);
+        if (bin == SHRINCSNET_SIGNET_CHALLENGE) {
+            LogInfo("SHRINCSnet: HashCover (OP_CHECKSHRINCS*) is active from height %d", consensus.HashCoverHeight);
+            LogInfo("SHRINCSnet: P-521 tapscript is active from height %d", consensus.P521Height);
+        }
 
         // message start is defined as the first 4 bytes of the sha256d of the block script
         HashWriter h{};

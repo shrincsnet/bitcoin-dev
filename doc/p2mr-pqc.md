@@ -198,8 +198,8 @@ unknown leaf versions, trees of a single leaf (other than of version `0xc0`, onc
 HashCover is active), unknown public key types, `OP_SUCCESSx`, an annex, stack
 elements of more than 197 bytes (the largest signature, of a 98-byte key with a
 hash type) in a spend of the ECC leaf version, and stack elements of more than 80
-bytes in a spend of leaf version `0xc0`, as in Taproot (5778 bytes if its script
-contains `OP_CHECKSHRINCS*`, see HashCover below). Paying to a P2MR address is standard everywhere.
+bytes in a spend of leaf version `0xc0`, as in Taproot (133 bytes for P-521 keys or
+5778 bytes for `OP_CHECKSHRINCS*`, see below). Paying to a P2MR address is standard everywhere.
 
 On a network where P2MR is not active, a witness v2 output is what it was:
 anyone can spend it in a block, and spending it is non-standard.
@@ -266,8 +266,8 @@ soft fork.
 HashCover BIP keeps that limit, so SHRINCS signatures would not relay. **SHRINCSnet
 relaxes it, as policy only:** in a spend through a leaf of version `0xc0` (of Taproot
 or of P2MR) whose script contains `OP_CHECKSHRINCS*`, stack items may be up to 5778
-bytes, the largest SHRINCS signature with its hash type. Other tapscripts keep the
-80-byte limit. Before HashCover is active the opcodes are `OP_SUCCESSx`, which
+bytes, the largest SHRINCS signature with its hash type. P-521 keys have a separate
+exception below. Before HashCover is active the opcodes are `OP_SUCCESSx`, which
 mempools refuse anyway.
 
 `src/test/data/hashcover_script_assets.json` is the shared vector file of the
@@ -278,6 +278,23 @@ results, and the 3 that do fail here, as `0xc2` is the PQC leaf version.
 blocks, and `test/functional/feature_hashcover_p2mr.py` makes every spend of the
 reference's `feature_p2mr.py`; both check the activation at height 1850 in blocks
 and in the mempool.
+
+## P-521 keys in tapscript
+
+The [P-521 tapscript draft](https://github.com/rbitcoin-org/bips/blob/e763b36efe1c661eb56c678a6bf3048065a2375f/bip-p521-tapscript.md)
+applies to Taproot and to HashCover P2MR leaves of version `0xc0`. Nodes using
+the SHRINCSnet signet challenge enforce it from **block 7000**. Use
+`-testactivationheight=p521@<height>` to override the height or enable the
+rules on regtest. Before activation any non-empty signature satisfies a
+66-byte key under the unknown-key rule.
+
+Once active, `OP_CHECKSIG`, `OP_CHECKSIGVERIFY` and `OP_CHECKSIGADD` verify
+66-byte [packed P-521 keys](https://github.com/rbitcoin-org/bips/blob/e763b36efe1c661eb56c678a6bf3048065a2375f/bip-p521-schnorr.md)
+using libp521/v4 (SHAKE256) and `key_version` `0x04`. Each non-empty signature
+costs 201 validation weight units. Relay allows 133-byte items for a 66-byte push
+immediately followed by one of these opcodes. The 5778-byte `OP_CHECKSHRINCS*`
+limit takes precedence. The x-only P-521 scheme in `0xc2` and `0xc4` uses
+different signatures despite matching key and signature lengths.
 
 ## Running a signet with it
 
@@ -297,8 +314,9 @@ All nodes of the network must use the same height, and a node without this branc
 as the miners enforce them, which is what makes this a soft fork. Mine with
 `contrib/signet/miner` as on any custom signet (see `contrib/signet/README.md`).
 
-`getdeploymentinfo` shows the deployments (`p2mr`, and `hashcover` where it has a
-height) and the `P2MR` and `CHECKSHRINCS` script flags.
+`getdeploymentinfo` shows configured activation heights for `p2mr`, `hashcover`
+and `p521`. The `active` field describes the next block. The `script_flags`
+field lists the rules enforced at the queried block.
 
 `contrib/p2mr/demo.py` pays a P2MR output from the node's wallet and spends it
 through a SHRINCS leaf, a SHRINCS+P-521 leaf, a SHRINCS+P-521+secp256k1 leaf, a

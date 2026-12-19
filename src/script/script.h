@@ -76,6 +76,12 @@ inline constexpr size_t SHRINCS_TAPSCRIPT_PUBKEY_SIZE{48};
 // The key_version of the BIP 342 signature message of an OP_CHECKSHRINCS* signature.
 inline constexpr uint8_t SHRINCS_TAPSCRIPT_KEY_VERSION{0x03};
 
+// Packed P-521 keys in BIP 342 tapscript (bip-p521-tapscript).
+inline constexpr uint8_t P521_TAPSCRIPT_KEY_VERSION{0x04};
+inline constexpr unsigned int P521_TAPSCRIPT_PUBKEY_SIZE{66};
+inline constexpr unsigned int P521_TAPSCRIPT_SIGNATURE_SIZE{132};
+inline constexpr int64_t VALIDATION_WEIGHT_P521{201};
+
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};
 

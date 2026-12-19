@@ -13,6 +13,10 @@ unsigned-integer-overflow:FuzzedDataProvider::ConsumeIntegralInRange
 unsigned-integer-overflow:leveldb/
 unsigned-integer-overflow:minisketch/
 unsigned-integer-overflow:secp256k1/
+unsigned-integer-overflow:secp521r1/p521/src/field_9x58_impl.h
+unsigned-integer-overflow:secp521r1/p521/src/modinv64_impl.h
+unsigned-integer-overflow:secp521r1/p521/src/scalar_impl.h
+unsigned-integer-overflow:secp521r1/p521/src/sha512_impl.h
 unsigned-integer-overflow:test/fuzz/crypto_diff_fuzz_chacha20.cpp
 implicit-integer-sign-change:*/include/boost/
 implicit-integer-sign-change:*/include/c++/
@@ -22,6 +26,7 @@ implicit-integer-sign-change:crc32c/
 implicit-integer-sign-change:BytewiseComparatorImpl::FindShortSuccessor
 implicit-integer-sign-change:minisketch/
 implicit-integer-sign-change:secp256k1/
+implicit-integer-sign-change:secp521r1/p521/src/modinv64_impl.h
 implicit-signed-integer-truncation:*/include/c++/
 implicit-signed-integer-truncation:leveldb/
 implicit-signed-integer-truncation:secp256k1/
@@ -29,11 +34,18 @@ implicit-signed-integer-truncation,implicit-integer-sign-change:secp256k1_modinv
 implicit-unsigned-integer-truncation:*/include/c++/
 implicit-unsigned-integer-truncation:leveldb/
 implicit-unsigned-integer-truncation:secp256k1/
+implicit-unsigned-integer-truncation:secp521r1/p521/src/modinv64_impl.h
+implicit-unsigned-integer-truncation:secp521r1/src/util.h
 implicit-unsigned-integer-truncation:test/fuzz/crypto_diff_fuzz_chacha20.cpp
 shift-base:*/include/c++/
 shift-base:leveldb/
 shift-base:minisketch/
 shift-base:secp256k1/
+shift-base:secp521r1/p521/src/field_9x58_impl.h
+shift-base:secp521r1/p521/src/modinv64_impl.h
+shift-base:secp521r1/p521/src/scalar_impl.h
+shift-base:secp521r1/p521/src/sha512_impl.h
+shift-base:secp521r1/p521/src/shake256_impl.h
 shift-base:test/fuzz/crypto_diff_fuzz_chacha20.cpp
 
 # Suppressions in code developed inside this repository.

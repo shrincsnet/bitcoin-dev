@@ -12,6 +12,7 @@
 #include <crypto/shrincs.h>
 #include <prevector.h>
 #include <pubkey.h>
+#include <script/p521.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <span.h>
@@ -515,12 +516,14 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
      *    the script execution fails when using empty signature with invalid public key;
      *    the script execution fails when using non-empty invalid signature.
      */
+    // P-521 (66-byte) keys: bip-p521-tapscript.
+    const bool p521_key{(flags & SCRIPT_VERIFY_P521) != 0 && pubkey.size() == P521_TAPSCRIPT_PUBKEY_SIZE};
     success = !sig.empty();
     if (success) {
         // Implement the sigops/witnesssize ratio test.
         // Passing with an upgradable public key version is also counted.
         assert(execdata.m_validation_weight_left_init);
-        execdata.m_validation_weight_left -= VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+        execdata.m_validation_weight_left -= p521_key ? VALIDATION_WEIGHT_P521 : VALIDATION_WEIGHT_PER_SIGOP_PASSED;
         if (execdata.m_validation_weight_left < 0) {
             return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
         }
@@ -529,6 +532,10 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
         return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
     } else if (pubkey.size() == 32) {
         if (success && !checker.CheckSchnorrSignature(sig, pubkey, sigversion, execdata, serror)) {
+            return false; // serror is set
+        }
+    } else if (p521_key) {
+        if (success && !checker.CheckP521Signature(sig, pubkey, sigversion, execdata, serror)) {
             return false; // serror is set
         }
     } else {
@@ -1708,9 +1715,7 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
         break;
     case SigVersion::TAPSCRIPT:
         ext_flag = 1;
-        // key_version is 0 for 32-byte public keys in OP_CHECKSIG*, and 0x03 for
-        // 48-byte SHRINCS public keys in OP_CHECKSHRINCS* (bip-checkshrincs).
-        assert(key_version == 0 || key_version == SHRINCS_TAPSCRIPT_KEY_VERSION);
+        assert(key_version == 0 || key_version == SHRINCS_TAPSCRIPT_KEY_VERSION || key_version == P521_TAPSCRIPT_KEY_VERSION);
         break;
     case SigVersion::P2MR_PQC:
         ext_flag = 1;
@@ -2074,6 +2079,35 @@ bool GenericTransactionSignatureChecker<T>::CheckP2MRSignature(std::span<const u
         msg.insert(msg.end(), p521_sig.begin(), p521_sig.end());
         if (!VerifyShrincsSignature(shrincs_sig, shrincs_pubkey, msg)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
     }
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyP521TapscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return P521Verify(sig, pubkey, sighash);
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    assert(sigversion == SigVersion::TAPSCRIPT);
+    // The caller enforces the key size and, as for Schnorr, skips empty signatures.
+    assert(pubkey.size() == P521_TAPSCRIPT_PUBKEY_SIZE);
+    constexpr size_t len{P521_TAPSCRIPT_SIGNATURE_SIZE};
+    if (sig.size() != len && sig.size() != len + 1) return set_error(serror, SCRIPT_ERR_P521_SIG_SIZE);
+
+    uint8_t hashtype = SIGHASH_DEFAULT;
+    if (sig.size() == len + 1) {
+        hashtype = SpanPopBack(sig);
+        if (hashtype == SIGHASH_DEFAULT) return set_error(serror, SCRIPT_ERR_P521_SIG_HASHTYPE);
+    }
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashSchnorr(sighash, execdata, *txTo, nIn, hashtype, sigversion, *this->txdata, m_mdb, P521_TAPSCRIPT_KEY_VERSION)) {
+        return set_error(serror, SCRIPT_ERR_P521_SIG_HASHTYPE);
+    }
+    if (!VerifyP521TapscriptSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_P521_TAPSCRIPT_SIG);
     return true;
 }
 
@@ -2654,6 +2688,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(P2MR),
         FLAG_NAME(CHECKSHRINCS),
         FLAG_NAME(P2MR_TAPSCRIPT),
+        FLAG_NAME(P521),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

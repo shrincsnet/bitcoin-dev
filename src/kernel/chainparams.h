@@ -80,6 +80,8 @@ inline const std::vector<uint8_t> SHRINCSNET_SIGNET_CHALLENGE{
     0xfb, 0x61, 0x25, 0x51, 0xae};
 /** The height from which SHRINCSnet enforces HashCover (OP_CHECKSHRINCS*, bip-checkshrincs). */
 inline constexpr int SHRINCSNET_HASHCOVER_HEIGHT{1850};
+/** The first SHRINCSnet block enforcing packed P-521 keys in tapscript. */
+inline constexpr int SHRINCSNET_P521_HEIGHT{7000};
 
 class CChainParams
 {

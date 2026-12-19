@@ -125,6 +125,12 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Invalid SHRINCS signature";
         case SCRIPT_ERR_P521_SIG:
             return "Invalid P-521 Schnorr signature";
+        case SCRIPT_ERR_P521_SIG_SIZE:
+            return "Invalid P-521 signature size";
+        case SCRIPT_ERR_P521_SIG_HASHTYPE:
+            return "Invalid P-521 signature hash type";
+        case SCRIPT_ERR_P521_TAPSCRIPT_SIG:
+            return "Invalid P-521 signature";
         case SCRIPT_ERR_P2MR_SECP256K1_SIG:
             return "Invalid secp256k1 Schnorr signature of a P2MR hybrid key";
         case SCRIPT_ERR_SHRINCS_SIG_SIZE:
