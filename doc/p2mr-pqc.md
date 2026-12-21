@@ -79,7 +79,12 @@ Both leaf versions are BIP 342 tapscript with different public keys: the same
 opcodes, `OP_SUCCESSx`, `OP_CHECKSIGADD`, no `OP_CHECKMULTISIG`, minimal
 `OP_IF`, and the same validation weight budget of 50 units per signature check
 with a non-empty signature. The signature message is that of BIP 342 (`ext_flag`
-1, with the tapleaf hash, which commits to the leaf version).
+1, with the tapleaf hash, which commits to the leaf version). The limits that
+legacy scripts have on their size and on the number of their opcodes do not apply
+either: a leaf script may be longer than 10,000 bytes and may run more than 201
+opcodes, and the validation weight budget bounds the cost of its signature checks
+instead. The element size limits below are limits on each push and each stack
+element, not on the script.
 
 ### The PQC leaf version (0xc2)
 
