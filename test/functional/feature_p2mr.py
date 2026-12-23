@@ -219,6 +219,15 @@ class P2MRTest(BitcoinTestFramework):
         e_hybrid1 = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey1, self.secp_pubkey1)
         e_hybrid2 = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey2, self.secp_pubkey2)
         e_hybrid_bad_secp = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey1, bad_secp)
+        # SEC1 encodings of a P-521 public key (FND-090624): compressed (67 bytes, prefix
+        # 0x02 or 0x03) and uncompressed (133 bytes, prefix 0x04). They are not the 66-byte
+        # x-only keys of the ECC leaf version, so script evaluation classifies them by size
+        # (ECC leaf version) or by their first byte (PQC leaf version), not as P-521 keys.
+        x1, y1 = p521.lift_x(int.from_bytes(self.p521_pubkey1, "big"))
+        sec1_even = b"\x02" + self.p521_pubkey1
+        sec1_odd = b"\x03" + self.p521_pubkey1
+        sec1_full = b"\x04" + x1.to_bytes(p521.ELEMENT_SIZE, "big") + y1.to_bytes(p521.ELEMENT_SIZE, "big")
+        assert_equal((len(sec1_even), len(sec1_odd), len(sec1_full)), (67, 67, 133))
         pqc, ecc = LEAF_VERSION_PQC, LEAF_VERSION_ECC
         self.tree = p2mr_construct([
             ("pqc_shrincs", CScript([k_shrincs1, OP_CHECKSIG]), pqc),
@@ -257,6 +266,11 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_unknown_key", CScript([bytes(32), OP_CHECKSIG]), ecc),
             ("ecc_shrincs_key", CScript([k_shrincs1, OP_CHECKSIG]), ecc),
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
+            ("ecc_sec1_compressed_key", CScript([sec1_even, OP_CHECKSIG]), ecc),
+            ("ecc_sec1_uncompressed_key", CScript([sec1_full, OP_CHECKSIG]), ecc),
+            ("pqc_sec1_compressed_key", CScript([sec1_even, OP_CHECKSIG]), pqc),
+            ("pqc_sec1_odd_compressed_key", CScript([sec1_odd, OP_CHECKSIG]), pqc),
+            ("pqc_sec1_uncompressed_key", CScript([sec1_full, OP_CHECKSIG]), pqc),
             ("ecc_drop", CScript([OP_DROP, OP_TRUE]), ecc),
             ("ecc_true", CScript([OP_TRUE]), ecc),
             ("tapscript", CScript([OP_0]), 0xc0),
@@ -459,6 +473,19 @@ class P2MRTest(BitcoinTestFramework):
             Case("unknown key size in the ECC leaf version", "ecc_unknown_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
             Case("SHRINCS key in the ECC leaf version is an unknown key type", "ecc_shrincs_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
             Case("empty key in the ECC leaf version", "ecc_empty_key", lambda s: [b""], ERR_EMPTY_PUBKEY, ecc=True),
+            # SEC1-encoded P-521 keys (FND-090624). In the ECC leaf version only the size
+            # matters: 67 and 133 bytes are unknown key types, which pass with any non-empty
+            # signature under consensus rules and are non-standard.
+            Case("SEC1 compressed P-521 key in the ECC leaf version is an unknown key type", "ecc_sec1_compressed_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("SEC1 compressed P-521 key in the ECC leaf version, P-521 signature", "ecc_sec1_compressed_key", ecc(), nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("SEC1 compressed P-521 key in the ECC leaf version, empty signature", "ecc_sec1_compressed_key", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("SEC1 uncompressed P-521 key in the ECC leaf version is an unknown key type", "ecc_sec1_uncompressed_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            # In the PQC leaf version the first byte is the key type: 0x02 and 0x04 are
+            # unknown, while 0x03 is the hybrid type, so a 67-byte key has the wrong size.
+            Case("SEC1 compressed P-521 key, prefix 0x02, in the PQC leaf version is an unknown key type", "pqc_sec1_compressed_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY),
+            Case("SEC1 compressed P-521 key, prefix 0x03, in the PQC leaf version is a hybrid key of the wrong size", "pqc_sec1_odd_compressed_key", lambda s: [b"\x01"], ERR_PUBKEY_SIZE),
+            Case("SEC1 compressed P-521 key, prefix 0x03, in the PQC leaf version, empty signature", "pqc_sec1_odd_compressed_key", lambda s: [b""], ERR_PUBKEY_SIZE),
+            Case("SEC1 uncompressed P-521 key in the PQC leaf version is an unknown key type", "pqc_sec1_uncompressed_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY),
             Case("stack element of 197 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(197)], ecc=True),
             Case("stack element of 198 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(198)], nonstandard=NONSTD_WITNESS, ecc=True),
             Case("stack element of 520 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(520)], nonstandard=NONSTD_WITNESS, ecc=True),
