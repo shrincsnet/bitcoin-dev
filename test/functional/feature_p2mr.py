@@ -57,6 +57,8 @@ from test_framework.script import (
     OP_0,
     OP_1,
     OP_2,
+    OP_3,
+    OP_7,
     OP_CHECKMULTISIG,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
@@ -240,6 +242,14 @@ class P2MRTest(BitcoinTestFramework):
             ("pqc_short_shrincs_key", CScript([k_shrincs1[:-1], OP_CHECKSIG, OP_NOT]), pqc),
             ("pqc_long_hybrid_key", CScript([k_hybrid + b"\x00", OP_CHECKSIG, OP_NOT]), pqc),
             ("pqc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), pqc),
+            # Keys of one byte, with an empty pubkey_data (FND-142743). OP_1, OP_3 and OP_7
+            # push the one-byte keys 0x01, 0x03 and 0x07 minimally.
+            ("pqc_1_byte_unknown_key", CScript([b"\xff", OP_CHECKSIG]), pqc),
+            ("pqc_1_byte_zero_key", CScript([b"\x00", OP_CHECKSIG]), pqc),
+            ("pqc_1_byte_unknown_key_add", CScript([OP_0, b"\xff", OP_CHECKSIGADD]), pqc),
+            ("pqc_1_byte_shrincs_key", CScript([OP_1, OP_CHECKSIG, OP_NOT]), pqc),
+            ("pqc_1_byte_hybrid_key", CScript([OP_3, OP_CHECKSIG, OP_NOT]), pqc),
+            ("pqc_1_byte_hybrid3_key", CScript([OP_7, OP_CHECKSIG, OP_NOT]), pqc),
             ("pqc_drop", CScript([OP_DROP, OP_TRUE]), pqc),
             ("pqc_push", CScript([bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE), OP_DROP, OP_TRUE]), pqc),
             ("pqc_long_push", CScript([bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE + 1), OP_DROP, OP_TRUE]), pqc),
@@ -404,6 +414,19 @@ class P2MRTest(BitcoinTestFramework):
             Case("SHRINCS key that is too short, signature", "pqc_short_shrincs_key", lambda s: [bytes(549)], ERR_PUBKEY_SIZE),
             Case("hybrid key that is too long, empty signature", "pqc_long_hybrid_key", lambda s: [b""], ERR_PUBKEY_SIZE),
             Case("empty key, empty signature", "pqc_empty_key", lambda s: [b""], ERR_EMPTY_PUBKEY),
+            # FND-142743: a public key is flag || pubkey_data, and pubkey_data may be empty.
+            # A one-byte key of an unknown type is an unknown key type: it passes with any
+            # non-empty signature under consensus rules and is non-standard. A one-byte key of
+            # a known type (0x01, 0x03, 0x07) has the wrong size, whatever the signature.
+            Case("1-byte key 0xff is an unknown key type", "pqc_1_byte_unknown_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY),
+            Case("1-byte key 0xff, empty signature", "pqc_1_byte_unknown_key", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY),
+            Case("1-byte key 0x00 is an unknown key type", "pqc_1_byte_zero_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY),
+            Case("1-byte key 0xff, OP_CHECKSIGADD", "pqc_1_byte_unknown_key_add", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY),
+            Case("1-byte key 0xff, OP_CHECKSIGADD, empty signature", "pqc_1_byte_unknown_key_add", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY),
+            Case("1-byte SHRINCS key, signature", "pqc_1_byte_shrincs_key", lambda s: [b"\x01"], ERR_PUBKEY_SIZE),
+            Case("1-byte SHRINCS key, empty signature", "pqc_1_byte_shrincs_key", lambda s: [b""], ERR_PUBKEY_SIZE),
+            Case("1-byte hybrid key, signature", "pqc_1_byte_hybrid_key", lambda s: [b"\x01"], ERR_PUBKEY_SIZE),
+            Case("1-byte SHRINCS+P-521+secp256k1 key, signature", "pqc_1_byte_hybrid3_key", lambda s: [b"\x01"], ERR_PUBKEY_SIZE),
             # The PQC leaf version, limits and opcodes.
             Case("stack element of 6000 bytes", "pqc_drop", lambda s: [bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE)]),
             Case("stack element of 6001 bytes", "pqc_drop", lambda s: [bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE + 1)], ERR_PUSH_SIZE),
