@@ -101,6 +101,7 @@ ERR_WITNESS_EMPTY = "Witness program was passed an empty witness"
 ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty top stack element"
 ERR_CHECKMULTISIG = "OP_CHECKMULTISIG(VERIFY) is not available in tapscript"
 ERR_ECC_DISABLED = "The ECC leaf version of P2MR is disabled"
+ERR_CHECKSIGVERIFY = "Script failed an OP_CHECKSIGVERIFY operation"
 ERR_NULLFAIL = "Signature must be zero for failed CHECK(MULTI)SIG operation"
 
 NONSTD_PUBKEY = "Public key version reserved for soft-fork upgrades"
@@ -255,6 +256,10 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_97_byte_key", CScript([e_hybrid1[:-1], OP_CHECKSIG]), ecc),
             ("ecc_99_byte_key", CScript([e_hybrid1 + b"\x00", OP_CHECKSIG]), ecc),
             ("ecc_unknown_key", CScript([bytes(32), OP_CHECKSIG]), ecc),
+            # FND-090590: the same unknown 32-byte key through the other signature opcodes.
+            ("ecc_unknown_key_not", CScript([bytes(32), OP_CHECKSIG, OP_NOT]), ecc),
+            ("ecc_unknown_key_verify", CScript([bytes(32), OP_CHECKSIGVERIFY, OP_TRUE]), ecc),
+            ("ecc_unknown_key_add", CScript([OP_0, bytes(32), OP_CHECKSIGADD]), ecc),
             ("ecc_shrincs_key", CScript([k_shrincs1, OP_CHECKSIG]), ecc),
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
             ("ecc_drop", CScript([OP_DROP, OP_TRUE]), ecc),
@@ -457,6 +462,18 @@ class P2MRTest(BitcoinTestFramework):
             Case("P-521, empty signature, negated", "ecc_not", lambda s: [b""], ecc=True),
             Case("P-521, SHRINCS signature", "ecc_p521", lambda s: [sign_pqc_shrincs(s1, s.sighash(ALL), ALL)], ERR_PUSH_SIZE, nonstandard=NONSTD_WITNESS, ecc=True),
             Case("unknown key size in the ECC leaf version", "ecc_unknown_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            # FND-090590: an unknown key in the ECC leaf version behaves the same under the three
+            # signature opcodes. An empty signature is false without an error in a block; any
+            # signature is refused by the mempool; a signature is limited to 520 bytes.
+            Case("unknown key size in the ECC leaf version, empty signature", "ecc_unknown_key", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, empty signature, negated", "ecc_unknown_key_not", lambda s: [b""], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, signature, negated", "ecc_unknown_key_not", lambda s: [b"\x01"], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, OP_CHECKSIGVERIFY", "ecc_unknown_key_verify", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, OP_CHECKSIGVERIFY, empty signature", "ecc_unknown_key_verify", lambda s: [b""], ERR_CHECKSIGVERIFY, nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, OP_CHECKSIGADD", "ecc_unknown_key_add", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, OP_CHECKSIGADD, empty signature", "ecc_unknown_key_add", lambda s: [b""], ERR_EVAL_FALSE, nonstandard=NONSTD_PUBKEY, ecc=True),
+            Case("unknown key size in the ECC leaf version, signature of 520 bytes", "ecc_unknown_key", lambda s: [bytes(519) + b"\x01"], nonstandard=NONSTD_WITNESS, ecc=True),
+            Case("unknown key size in the ECC leaf version, signature of 521 bytes", "ecc_unknown_key", lambda s: [bytes(520) + b"\x01"], ERR_PUSH_SIZE, nonstandard=NONSTD_WITNESS, ecc=True),
             Case("SHRINCS key in the ECC leaf version is an unknown key type", "ecc_shrincs_key", lambda s: [b"\x01"], nonstandard=NONSTD_PUBKEY, ecc=True),
             Case("empty key in the ECC leaf version", "ecc_empty_key", lambda s: [b""], ERR_EMPTY_PUBKEY, ecc=True),
             Case("stack element of 197 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(197)], ecc=True),
