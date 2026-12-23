@@ -91,6 +91,11 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         }
         // The flag does nothing without the P2MR rules.
         BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED), comment);
+        // The P2MR rules do not depend on the Taproot flag (FND-054638).
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, (CONSENSUS_FLAGS & ~SCRIPT_VERIFY_TAPROOT) | SCRIPT_VERIFY_P2MR) == error, comment);
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, (STANDARD_SCRIPT_VERIFY_FLAGS & ~SCRIPT_VERIFY_TAPROOT) | SCRIPT_VERIFY_P2MR) == standard_error, comment);
+        // Without the witness flag the witness is not checked, so even the invalid spends are valid (FND-054638).
+        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, (CONSENSUS_FLAGS & ~SCRIPT_VERIFY_WITNESS) | SCRIPT_VERIFY_P2MR), comment);
 
         // The outputs are P2MR outputs, with a bech32m address of witness version 2.
         std::vector<std::vector<unsigned char>> solutions;
@@ -144,6 +149,9 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         const bool is_ecc{vec["leaf_version"].getInt<int>() == P2MR_LEAF_ECC};
         const auto disabled{ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED)};
         BOOST_CHECK_MESSAGE(disabled == (is_ecc ? ScriptErrorString(SCRIPT_ERR_P2MR_ECC_DISABLED) : error), comment);
+        // Without the Taproot flag the result is the same, and without the witness flag every spend is valid (FND-054638).
+        BOOST_CHECK_MESSAGE(ScriptResult(tx, prevout, (CONSENSUS_FLAGS & ~SCRIPT_VERIFY_TAPROOT) | SCRIPT_VERIFY_P2MR) == error, comment);
+        BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, (CONSENSUS_FLAGS & ~SCRIPT_VERIFY_WITNESS) | SCRIPT_VERIFY_P2MR), comment);
         // With the signature cache: a second check gets its results from the cache.
         for (int i = 0; i < 2; ++i) {
             PrecomputedTransactionData txdata;
