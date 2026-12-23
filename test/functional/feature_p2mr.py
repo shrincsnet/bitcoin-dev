@@ -557,6 +557,47 @@ class P2MRTest(BitcoinTestFramework):
             tx.wit.vtxinwit[0].scriptWitness.stack = stack
             self.check_invalid(tx, error)
 
+    def test_acceptnonstdtxn(self):
+        # FND-092910 (shrincsnet/shrincs.review): -acceptnonstdtxn=1 skips the
+        # standardness checks of the witness, but PolicyScriptChecks still applies
+        # the standard script flags, so spends that only a discouragement flag
+        # rejects stay out of the mempool. Upstream checks only the flags a block
+        # could have when standardness is not required (Bitcoin Core PR 29843),
+        # which would accept them.
+        self.log.info("With -acceptnonstdtxn=1, a non-standard witness is accepted, discouraged scripts are not")
+        node = self.nodes[1]
+        p2mr_args = [arg for arg in self.extra_args[1] if not arg.startswith("-acceptnonstdtxn")]
+        self.restart_node(1, extra_args=p2mr_args + ["-acceptnonstdtxn=1"])
+        self.connect_nodes(0, 1)
+        self.connect_nodes(1, 2)
+        cases = [
+            (self.tree, Case("stack element of 198 bytes in the ECC leaf version", "ecc_drop", lambda s: [bytes(198)]), None),
+            (self.tree, Case("OP_SUCCESS", "pqc_op_success", lambda s: []), NONSTD_OP_SUCCESS),
+            (self.tree, Case("unknown key type", "pqc_unknown_key", lambda s: [b"\x01"]), NONSTD_PUBKEY),
+            (self.tree, Case("leaf version 0xc6 is undefined", "unknown_leaf_version", lambda s: []), NONSTD_LEAF_VERSION),
+            (self.single, Case("tree of a single leaf", "only", lambda s: []), NONSTD_DEPTH_ZERO),
+        ]
+        funded = self.fund([tree.scriptPubKey for tree, _, _ in cases])
+        self.confirm()
+        txs = []
+        for (tree, case, reason), (outpoint, spent) in zip(cases, funded):
+            tx = self.spend(outpoint, spent, tree.leaves[case.leaf], case)
+            tx_hex = tx.serialize().hex()
+            # The default policy rejects them all.
+            assert_equal(self.nodes[0].testmempoolaccept([tx_hex])[0]["allowed"], False)
+            result = node.testmempoolaccept([tx_hex])[0]
+            if reason is None:
+                assert_equal(result["allowed"], True)
+            else:
+                assert_equal(result["allowed"], False)
+                assert reason in result["reject-reason"], f"{case.name}: {result['reject-reason']}"
+            txs.append(tx)
+        self.log.info("All of them are valid in a block")
+        self.mine(txs)
+        self.restart_node(1)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(1, 2)
+
     def test_tripwire(self):
         node = self.nodes[0]
         self.log.info("The Tripwire")
@@ -672,6 +713,7 @@ class P2MRTest(BitcoinTestFramework):
 
         self.test_cases()
         self.test_depth_zero()
+        self.test_acceptnonstdtxn()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
 
