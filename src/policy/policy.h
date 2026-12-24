@@ -159,6 +159,15 @@ inline constexpr script_verify_flags HASHCOVER_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
 
 inline constexpr script_verify_flags STANDARD_NOT_MANDATORY_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS & ~MANDATORY_SCRIPT_VERIFY_FLAGS};
 
+/**
+ * The flags to check the signatures of an input that a wallet, a PSBT or a signing RPC holds.
+ * These callers have no chain to ask which deployments are active, so a packed P-521 key in a
+ * tapscript leaf is checked by the P-521 rules: without SCRIPT_VERIFY_P521 the standard flags
+ * reject the key as an unknown type. The mempool adds the flag itself once the deployment is
+ * active (MemPoolAccept::PolicyScriptChecks), so this changes nothing about relay.
+ */
+inline constexpr script_verify_flags STANDARD_SIGNING_VERIFY_FLAGS{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P521};
+
 /** Used as the flags parameter to sequence and nLocktime checks in non-consensus code. */
 inline constexpr unsigned int STANDARD_LOCKTIME_VERIFY_FLAGS{LOCKTIME_VERIFY_SEQUENCE};
 

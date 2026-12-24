@@ -122,6 +122,7 @@ BASE_SCRIPTS = [
     'mempool_persist.py',
     # vv Tests less than 60s vv
     'rpc_psbt.py',
+    'rpc_signing_p521.py',
     'wallet_fundrawtransaction.py',
     'wallet_bumpfee.py',
     'wallet_v3_txs.py',

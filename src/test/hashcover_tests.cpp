@@ -2,13 +2,18 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
 #include <consensus/params.h>
 #include <kernel/chainparams.h>
+#include <policy/policy.h>
 #include <primitives/transaction.h>
+#include <pubkey.h>
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/script_error.h>
 #include <script/sigcache.h>
+#include <script/sign.h>
+#include <script/signingprovider.h>
 #include <streams.h>
 #include <test/data/hashcover_script_assets.json.h>
 #include <test/data/p521_tapscript_vectors.json.h>
@@ -22,6 +27,8 @@
 #include <limits>
 #include <string>
 #include <vector>
+
+using namespace util::hex_literals;
 
 script_verify_flags ParseScriptFlags(std::string strFlags);
 
@@ -309,6 +316,31 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
 }
 
 /** Default activation heights for the SHRINCSnet signet challenge and their overrides. */
+/** The dummy checker stands in for every signature of a script, so that a size can be estimated
+ *  without keys: a non-empty element passes a P-521 check as it passes the other two. */
+BOOST_AUTO_TEST_CASE(dummy_checker_accepts_p521_signatures)
+{
+    const XOnlyPubKey internal{"79be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"_hex_u8};
+    const CScript leaf{CScript{} << std::vector<unsigned char>(P521_TAPSCRIPT_PUBKEY_SIZE, 0x01) << OP_CHECKSIG};
+    TaprootBuilder builder;
+    builder.Add(0, leaf, TAPROOT_LEAF_TAPSCRIPT).Finalize(internal);
+    const std::vector<unsigned char> leaf_bytes{leaf.begin(), leaf.end()};
+    const auto controls{builder.GetSpendData().scripts.at({leaf_bytes, TAPROOT_LEAF_TAPSCRIPT})};
+    const CScript script_pubkey{GetScriptForDestination(builder.GetOutput())};
+    const script_verify_flags flags{STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_P521};
+
+    CScriptWitness witness;
+    witness.stack = {std::vector<unsigned char>(P521_TAPSCRIPT_SIGNATURE_SIZE, 0x00), leaf_bytes, *controls.begin()};
+    ScriptError err;
+    BOOST_CHECK_MESSAGE(VerifyScript(CScript{}, script_pubkey, &witness, flags, DUMMY_CHECKER, &err), ScriptErrorString(err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_OK);
+
+    // An empty element is a failed check, as for the other signature types.
+    witness.stack[0].clear();
+    BOOST_CHECK(!VerifyScript(CScript{}, script_pubkey, &witness, flags, DUMMY_CHECKER, &err));
+    BOOST_CHECK_EQUAL(err, SCRIPT_ERR_EVAL_FALSE);
+}
+
 BOOST_AUTO_TEST_CASE(activation_height)
 {
     constexpr int NEVER{std::numeric_limits<int>::max()};
