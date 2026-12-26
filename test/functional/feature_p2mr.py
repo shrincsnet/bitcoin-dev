@@ -408,6 +408,8 @@ class P2MRTest(BitcoinTestFramework):
             Case("stack element of 6000 bytes", "pqc_drop", lambda s: [bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE)]),
             Case("stack element of 6001 bytes", "pqc_drop", lambda s: [bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE + 1)], ERR_PUSH_SIZE),
             Case("push of 6000 bytes", "pqc_push", lambda s: []),
+            # The shortest witness with an annex: the script, the control block and the annex.
+            Case("push of 6000 bytes, with an annex and nothing else", "pqc_push", lambda s: [], nonstandard=NONSTD_WITNESS, annex=b"\x50"),
             Case("push of 6001 bytes", "pqc_long_push", lambda s: [], ERR_PUSH_SIZE),
             Case("OP_CHECKMULTISIG", "pqc_checkmultisig", lambda s: [], ERR_CHECKMULTISIG),
             Case("OP_SUCCESS", "pqc_op_success", lambda s: [], nonstandard=NONSTD_OP_SUCCESS),
