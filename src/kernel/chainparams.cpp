@@ -12,9 +12,11 @@
 #include <crypto/hex_base.h>
 #include <hash.h>
 #include <kernel/messagestartchars.h>
+#include <prevector.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/interpreter.h>
+#include <script/p2mr.h>
 #include <script/script.h>
 #include <script/verify_flags.h>
 #include <uint256.h>
@@ -75,6 +77,9 @@ static CBlock CreateGenesisBlock(uint32_t nTime, uint32_t nNonce, uint32_t nBits
 
 void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
 {
+    const CScript tripwire_script{GetP2MRTripwireScript(opts.p2mr_tripwire_key ? std::span<const uint8_t>{*opts.p2mr_tripwire_key} : std::span<const uint8_t>{P2MR_TRIPWIRE_NUMS_KEY})};
+    consensus.p2mr_tripwire_script.assign(tripwire_script.begin(), tripwire_script.end());
+
     for (const auto& [dep, height] : opts.activation_heights) {
         switch (dep) {
         case Consensus::BuriedDeployment::DEPLOYMENT_SEGWIT:
@@ -91,6 +96,12 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
             break;
         case Consensus::BuriedDeployment::DEPLOYMENT_CSV:
             consensus.CSVHeight = int{height};
+            break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_P2MR:
+            consensus.P2MRHeight = int{height};
+            break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_HASHCOVER:
+            consensus.HashCoverHeight = int{height};
             break;
         }
     }
@@ -494,6 +505,12 @@ public:
                 0,
             };
             LogInfo("Signet with challenge %s", HexStr(bin));
+            if (bin == SHRINCSNET_SIGNET_CHALLENGE) {
+                // SHRINCSnet activates HashCover (OP_CHECKSHRINCS*, bip-checkshrincs) at a fixed
+                // height, whatever the configuration says. -testactivationheight can still move it.
+                consensus.HashCoverHeight = SHRINCSNET_HASHCOVER_HEIGHT;
+                LogInfo("SHRINCSnet: HashCover (OP_CHECKSHRINCS*) is active from height %d", SHRINCSNET_HASHCOVER_HEIGHT);
+            }
         }
 
         if (options.seeds) {
@@ -511,7 +528,7 @@ public:
         consensus.CSVHeight = 1;
         consensus.SegwitHeight = 1;
         consensus.nPowTargetTimespan = 14 * 24 * 60 * 60; // two weeks
-        consensus.nPowTargetSpacing = 10 * 60;
+        consensus.nPowTargetSpacing = options.pow_target_spacing.value_or(10 * 60);
         consensus.fPowAllowMinDifficultyBlocks = false;
         consensus.enforce_BIP94 = false;
         consensus.fPowNoRetargeting = false;

@@ -11,6 +11,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   hmac_sha256.cpp
   hmac_sha512.cpp
   muhash.cpp
+  p521.cpp
   poly1305.cpp
   ripemd160.cpp
   sha1.cpp
@@ -18,6 +19,7 @@ add_library(bitcoin_crypto STATIC EXCLUDE_FROM_ALL
   sha256_sse4.cpp
   sha3.cpp
   sha512.cpp
+  shrincs.cpp
   siphash.cpp
   ../support/cleanse.cpp
   $<$<NOT:$<STREQUAL:${CMAKE_SYSTEM_NAME},Generic>>:../support/lockedpool.cpp>

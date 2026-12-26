@@ -92,6 +92,8 @@ public:
             break;
         case SigVersion::TAPROOT:
         case SigVersion::TAPSCRIPT:
+        case SigVersion::P2MR_PQC:
+        case SigVersion::P2MR_ECC:
             assert(false);
         }
     }

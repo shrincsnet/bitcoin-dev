@@ -51,6 +51,7 @@ add_executable(test_bitcoin
   flatfile_tests.cpp
   fs_tests.cpp
   getarg_tests.cpp
+  hashcover_tests.cpp
   hash_tests.cpp
   headers_sync_chainwork_tests.cpp
   httpserver_tests.cpp
@@ -76,6 +77,8 @@ add_executable(test_bitcoin
   node_init_tests.cpp
   node_warnings_tests.cpp
   orphanage_tests.cpp
+  p2mr_tests.cpp
+  p521_tests.cpp
   pcp_tests.cpp
   peerman_tests.cpp
   pmt_tests.cpp
@@ -102,6 +105,7 @@ add_executable(test_bitcoin
   serfloat_tests.cpp
   serialize_tests.cpp
   settings_tests.cpp
+  shrincs_tests.cpp
   sighash_tests.cpp
   sigopcount_tests.cpp
   skiplist_tests.cpp
@@ -147,9 +151,14 @@ target_json_data_sources(test_bitcoin
   data/base58_encode_decode.json
   data/bip341_wallet_vectors.json
   data/blockfilters.json
+  data/hashcover_script_assets.json
   data/key_io_invalid.json
   data/key_io_valid.json
+  data/p2mr_hybrid_secp256k1_vectors.json
+  data/p2mr_script_vectors.json
+  data/p521_schnorr_vectors.json
   data/script_tests.json
+  data/shrincs_vectors.json
   data/sighash.json
   data/siphash.json
   data/tx_invalid.json

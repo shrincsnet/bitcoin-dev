@@ -113,6 +113,30 @@ std::string ScriptErrorString(const ScriptError serror)
             return "OP_IF/NOTIF argument must be minimal in tapscript";
         case SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY:
             return "Empty public key in tapscript";
+        case SCRIPT_ERR_P2MR_CONTROL_BIT:
+            return "The lowest bit of the first byte of a P2MR control block must be set";
+        case SCRIPT_ERR_DISCOURAGE_P2MR_DEPTH_ZERO:
+            return "P2MR script trees of a single leaf are reserved for soft-fork upgrades";
+        case SCRIPT_ERR_P2MR_PUBKEY_SIZE:
+            return "Public key of a known type has the wrong size";
+        case SCRIPT_ERR_P2MR_SIG_SIZE:
+            return "Invalid signature size for the type of the public key";
+        case SCRIPT_ERR_SHRINCS_SIG:
+            return "Invalid SHRINCS signature";
+        case SCRIPT_ERR_P521_SIG:
+            return "Invalid P-521 Schnorr signature";
+        case SCRIPT_ERR_P2MR_SECP256K1_SIG:
+            return "Invalid secp256k1 Schnorr signature of a P2MR hybrid key";
+        case SCRIPT_ERR_P2MR_ECC_DISABLED:
+            return "The ECC leaf version of P2MR is disabled";
+        case SCRIPT_ERR_SHRINCS_SIG_SIZE:
+            return "Invalid SHRINCS signature size";
+        case SCRIPT_ERR_SHRINCS_SIG_HASHTYPE:
+            return "Invalid SHRINCS signature hash type";
+        case SCRIPT_ERR_CHECKSHRINCSVERIFY:
+            return "Script failed an OP_CHECKSHRINCSVERIFY operation";
+        case SCRIPT_ERR_LARGE_ELEMENT:
+            return "Stack element over 520 bytes produced or left as the result";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

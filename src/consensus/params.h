@@ -32,8 +32,13 @@ enum BuriedDeployment : int16_t {
     // SCRIPT_VERIFY_WITNESS is enforced from genesis, but the check for downloading
     // missing witness data is not. BIP 147 also relies on hardcoded activation height.
     DEPLOYMENT_SEGWIT,
+    // Pay-to-Merkle-Root outputs (BIP 360) and the script leaf versions defined for them.
+    DEPLOYMENT_P2MR,
+    // HashCover: OP_CHECKSHRINCS* and large witness elements in BIP 342 tapscript (bip-checkshrincs),
+    // and P2MR leaves of version 0xc0 run as tapscript (BIP 360 0.13.0).
+    DEPLOYMENT_HASHCOVER,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_SEGWIT; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_HASHCOVER; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -108,6 +113,20 @@ struct Params {
      * Note that segwit v0 script rules are enforced on all blocks except the
      * BIP 16 exception blocks. */
     int SegwitHeight;
+    /** Block height at which Pay-to-Merkle-Root outputs (BIP 360) and their script leaf
+     * versions become active. They are not deployed on any network by default: set the
+     * height with -testactivationheight=p2mr@<height>, for example on a custom signet. */
+    int P2MRHeight{std::numeric_limits<int>::max()};
+    /** The scriptPubKey of the P2MR Tripwire. Once P2MR is active, the block that
+     * spends an output with this script disables the ECC leaf version of P2MR in
+     * every later block. See script/p2mr.h. */
+    std::vector<uint8_t> p2mr_tripwire_script;
+    /** Block height at which HashCover becomes active: OP_CHECKSHRINCS, OP_CHECKSHRINCSVERIFY and
+     * OP_CHECKSHRINCSADD in BIP 342 tapscript (leaf version 0xc0 of Taproot, witness v1), with the
+     * large witness elements of scripts that contain them (bip-checkshrincs); and P2MR leaves of
+     * version 0xc0 run as tapscript, at every depth (BIP 360 0.13.0). Not deployed on any
+     * network by default: set the height with -testactivationheight=hashcover@<height>. */
+    int HashCoverHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -153,6 +172,10 @@ struct Params {
             return CSVHeight;
         case DEPLOYMENT_SEGWIT:
             return SegwitHeight;
+        case DEPLOYMENT_P2MR:
+            return P2MRHeight;
+        case DEPLOYMENT_HASHCOVER:
+            return HashCoverHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }

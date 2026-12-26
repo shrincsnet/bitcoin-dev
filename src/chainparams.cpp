@@ -45,6 +45,14 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
         }
     }
 
+    if (const auto tripwire_key{args.GetArg("-testp2mrtripwirekey")}) {
+        const auto key{TryParseHex<uint8_t>(*tripwire_key)};
+        if (!key || key->size() != 66) {
+            throw std::runtime_error(strprintf("-testp2mrtripwirekey must be 66 bytes of hex, not '%s'.", *tripwire_key));
+        }
+        options.p2mr_tripwire_key = *key;
+    }
+
     for (const std::string& strDeployment : args.GetArgs("-vbparams")) {
         std::vector<std::string> vDeploymentParams = SplitString(strDeployment, ':');
         if (vDeploymentParams.size() < 3 || 4 < vDeploymentParams.size()) {
@@ -111,6 +119,17 @@ void ReadSigNetArgs(const ArgsManager& args, CChainParams::SigNetOptions& option
             throw std::runtime_error(strprintf("-signetchallenge must be hex, not '%s'.", signet_challenge[0]));
         }
         options.challenge.emplace(*val);
+    }
+    if (const auto value{args.GetIntArg("-signetblocktime")}) {
+        if (!args.IsArgSet("-signetchallenge")) {
+            throw std::runtime_error("-signetblocktime needs a custom signet: set -signetchallenge.");
+        }
+        // The retarget period stays two weeks, and has to be a whole number of blocks.
+        constexpr int64_t TIMESPAN{14 * 24 * 60 * 60};
+        if (*value <= 0 || *value > TIMESPAN || TIMESPAN % *value != 0) {
+            throw std::runtime_error(strprintf("-signetblocktime must be a number of seconds that divides two weeks, not '%d'.", *value));
+        }
+        options.pow_target_spacing = *value;
     }
     HandleDeploymentArgs(args, options.dep_opts);
 }

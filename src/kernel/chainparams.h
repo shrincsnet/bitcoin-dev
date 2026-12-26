@@ -73,6 +73,14 @@ struct HeadersSyncParams {
  * CChainParams defines various tweakable parameters of a given instance of the
  * Bitcoin system.
  */
+/** The signet challenge of SHRINCSnet (https://shrincsnet.com), a custom signet with P2MR. */
+inline const std::vector<uint8_t> SHRINCSNET_SIGNET_CHALLENGE{
+    0x51, 0x21, 0x03, 0xe3, 0x15, 0x63, 0x19, 0x84, 0xf5, 0xd5, 0xcb, 0xe7, 0xe9, 0x5f, 0xe0, 0xcf,
+    0x05, 0xe9, 0x80, 0x7e, 0x90, 0xa9, 0x51, 0xc6, 0x3f, 0xa4, 0xc0, 0x19, 0x35, 0xe5, 0x92, 0x86,
+    0xfb, 0x61, 0x25, 0x51, 0xae};
+/** The height from which SHRINCSnet enforces HashCover (OP_CHECKSHRINCS*, bip-checkshrincs). */
+inline constexpr int SHRINCSNET_HASHCOVER_HEIGHT{1850};
+
 class CChainParams
 {
 public:
@@ -139,6 +147,8 @@ public:
     struct DeploymentOptions {
         std::unordered_map<Consensus::DeploymentPos, VersionBitsParameters> version_bits_parameters{};
         std::unordered_map<Consensus::BuriedDeployment, int> activation_heights{};
+        //! The P-521 public key of the P2MR Tripwire, in place of the one that nobody has a secret key for.
+        std::optional<std::vector<uint8_t>> p2mr_tripwire_key{};
     };
 
     /**
@@ -148,6 +158,8 @@ public:
         DeploymentOptions dep_opts{};
         std::optional<std::vector<uint8_t>> challenge{};
         std::optional<std::vector<std::string>> seeds{};
+        //! Target block interval in seconds, if it is not ten minutes.
+        std::optional<int64_t> pow_target_spacing{};
     };
 
     /**
