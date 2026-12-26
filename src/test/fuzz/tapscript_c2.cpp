@@ -97,11 +97,33 @@ FUZZ_TARGET(shrincs_verify)
         assert(pubkey.size() == shrincs::PUBKEY_SIZE);
         assert(ctx.size() <= shrincs::CONTEXT_SIZE_MAX);
         assert(!sig.empty() && sig.size() == shrincs::SignatureSize(sig[0]));
+        valtype longer_sig{sig};
+        longer_sig.push_back(0);
+        assert(!shrincs::Verify(message, longer_sig, ctx, pubkey));
+
+        // It commits to the message, to the context and to where one ends and the other begins.
+        valtype other_message{message};
+        other_message.push_back(0);
+        assert(!shrincs::Verify(other_message, sig, ctx, pubkey));
+        valtype other_ctx{ctx};
+        if (ctx.size() < shrincs::CONTEXT_SIZE_MAX) {
+            other_ctx.push_back(0);
+            assert(!shrincs::Verify(message, sig, other_ctx, pubkey));
+            other_ctx.pop_back();
+        }
+        if (!ctx.empty()) {
+            other_message = message;
+            other_message.insert(other_message.begin(), ctx.back());
+            other_ctx.pop_back();
+            assert(!shrincs::Verify(other_message, sig, other_ctx, pubkey));
+        }
     }
     if (!sig.empty()) {
         const size_t size{shrincs::SignatureSize(sig[0])};
         assert(size >= shrincs::STATEFUL_SIGNATURE_SIZE_MIN && size <= shrincs::SIGNATURE_SIZE_MAX);
         assert((size == shrincs::STATELESS_SIGNATURE_SIZE) == (sig[0] == SHRINCS_STATELESS_INDICATOR));
+        // Deeper leaves have longer authentication paths.
+        if (sig[0] > 0 && sig[0] != SHRINCS_STATELESS_INDICATOR) assert(size < shrincs::SignatureSize(sig[0] - 1));
     }
     // Verification is deterministic.
     assert(shrincs::Verify(message, sig, ctx, pubkey) == valid);
