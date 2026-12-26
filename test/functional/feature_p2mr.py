@@ -17,6 +17,7 @@ from collections import namedtuple
 import json
 import os
 import sys
+import time
 
 from test_framework.crypto import p521
 from test_framework.messages import (
@@ -648,6 +649,32 @@ class P2MRTest(BitcoinTestFramework):
         self.confirm()
         self.ecc_spends_left = [(case, outpoint, spent) for case, (outpoint, spent) in zip(cases, funded)]
 
+    def test_tripwire_while_syncing(self):
+        node = self.nodes[0]
+        self.log.info("A node that is still syncing also drops spends through the ECC leaf version when the Tripwire trips")
+        trip_height = node.getp2mrtripwireinfo()["height"]
+        trip_hash = node.getblockhash(trip_height)
+        tip = node.getbestblockhash()
+        case, outpoint, spent = [left for left in self.ecc_spends_left if left[0].nonstandard is None][-1]
+        ecc_spend = self.spend(outpoint, spent, self.tree.leaves[case.leaf], case)
+        node.invalidateblock(trip_hash)
+        node.sendrawtransaction(ecc_spend.serialize().hex())
+        # With the clock two days ahead the tip is too old: the node starts in
+        # initial block download, with the spend back from its saved mempool.
+        self.restart_node(0, extra_args=self.extra_args[0] + [f"-mocktime={int(time.time()) + 2 * 24 * 60 * 60}"])
+        self.wait_until(lambda: node.getmempoolinfo()["loaded"])
+        assert_equal(node.getblockchaininfo()["initialblockdownload"], True)
+        assert ecc_spend.txid_hex in node.getrawmempool()
+        node.reconsiderblock(trip_hash)
+        assert_equal(node.getbestblockhash(), tip)
+        assert_equal(node.getblockchaininfo()["initialblockdownload"], True)
+        assert_equal(node.getrawmempool(), [])
+        assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, ecc_spend.serialize().hex())
+        self.restart_node(0)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(0, 2)
+        self.sync_blocks()
+
     def skip_test_if_missing_module(self):
         # The SHRINCS reference implementation relies on int.to_bytes() defaults
         # that Python 3.11 introduced.
@@ -674,6 +701,7 @@ class P2MRTest(BitcoinTestFramework):
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
+        self.test_tripwire_while_syncing()
 
 
 if __name__ == '__main__':
