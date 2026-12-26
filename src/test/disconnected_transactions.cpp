@@ -3,9 +3,15 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
 #include <boost/test/unit_test.hpp>
+#include <consensus/consensus.h>
+#include <consensus/validation.h>
 #include <core_memusage.h>
 #include <kernel/disconnected_transactions.h>
+#include <policy/policy.h>
+#include <script/script.h>
 #include <test/util/setup_common.h>
+
+#include <map>
 
 BOOST_AUTO_TEST_SUITE(disconnected_transactions)
 
@@ -90,6 +96,69 @@ BOOST_FIXTURE_TEST_CASE(disconnectpool_memory_limits, TestChain100Setup)
 
         disconnectpool.clear();
     }
+}
+
+//! A reorg of ten full blocks of post-quantum spends must not evict any of their transactions.
+//! A P2MR spend signed with SHRINCS is about 5,777 bytes, nearly all of it witness, so a full
+//! block holds about 4 MB of transaction data and the pool must be sized for that.
+BOOST_FIXTURE_TEST_CASE(disconnectpool_pqc_blocks, BasicTestingSetup)
+{
+    constexpr size_t PQC_TX_SIZE{5777};
+    constexpr int NUM_BLOCKS{10};
+    constexpr int OLD_TIP_HEIGHT{1000};
+
+    // Witness of a script-path spend: signature, leaf script, control block. The signature is
+    // sized so that the whole transaction serializes to PQC_TX_SIZE bytes.
+    auto make_tx = [](uint32_t n, size_t sig_size) {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{Txid::FromUint256(uint256::ONE), n});
+        mtx.vin[0].scriptWitness.stack = {std::vector<unsigned char>(sig_size, 0x01),
+                                          std::vector<unsigned char>(40, 0x02),
+                                          std::vector<unsigned char>(33, 0x03)};
+        mtx.vout.emplace_back(1000, CScript() << OP_1 << std::vector<unsigned char>(32, 0x04));
+        return mtx;
+    };
+    const size_t base_size{GetSerializeSize(TX_WITH_WITNESS(make_tx(0, 0)))};
+    // A 5,700-byte element has a 3-byte length prefix instead of the empty element's 1 byte.
+    const size_t sig_size{PQC_TX_SIZE - base_size - 2};
+    BOOST_REQUIRE_EQUAL(GetSerializeSize(TX_WITH_WITNESS(make_tx(0, sig_size))), PQC_TX_SIZE);
+
+    // blocks[0] is the old tip (height OLD_TIP_HEIGHT), blocks[i] is at height OLD_TIP_HEIGHT - i.
+    std::vector<std::vector<CTransactionRef>> blocks(NUM_BLOCKS);
+    std::map<Txid, int> height_of;
+    uint32_t n{0};
+    for (int b = 0; b < NUM_BLOCKS; ++b) {
+        int64_t weight{0};
+        while (true) {
+            CTransactionRef tx{MakeTransactionRef(make_tx(n, sig_size))};
+            if (weight + GetTransactionWeight(*tx) > MAX_BLOCK_WEIGHT - DEFAULT_BLOCK_RESERVED_WEIGHT) break;
+            weight += GetTransactionWeight(*tx);
+            height_of.emplace(tx->GetHash(), OLD_TIP_HEIGHT - b);
+            blocks[b].push_back(std::move(tx));
+            ++n;
+        }
+    }
+
+    // DisconnectTip adds blocks in descending height order, the old tip first.
+    DisconnectedBlockTransactions disconnectpool{MAX_DISCONNECTED_TX_POOL_BYTES};
+    size_t total{0};
+    std::map<int, size_t> evicted_by_height;
+    for (int b = 0; b < NUM_BLOCKS; ++b) {
+        total += blocks[b].size();
+        for (const auto& tx : disconnectpool.AddTransactionsFromBlock(blocks[b])) {
+            ++evicted_by_height[height_of.at(tx->GetHash())];
+        }
+        BOOST_TEST_MESSAGE("block " << b << " (" << blocks[b].size() << " txs): pool usage "
+                           << disconnectpool.DynamicMemoryUsage() << " bytes");
+    }
+    for (const auto& [height, count] : evicted_by_height) {
+        BOOST_TEST_MESSAGE("evicted " << count << " transactions of height " << height);
+    }
+    BOOST_CHECK(evicted_by_height.empty());
+    BOOST_CHECK_EQUAL(disconnectpool.size(), total);
+    BOOST_CHECK(disconnectpool.DynamicMemoryUsage() <= MAX_DISCONNECTED_TX_POOL_BYTES);
+
+    disconnectpool.clear();
 }
 
 BOOST_AUTO_TEST_SUITE_END()

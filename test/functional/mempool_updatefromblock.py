@@ -17,7 +17,7 @@ from test_framework.util import assert_equal, assert_greater_than_or_equal, asse
 from test_framework.wallet import MiniWallet
 from test_framework.mempool_util import DEFAULT_CLUSTER_LIMIT
 
-MAX_DISCONNECTED_TX_POOL_BYTES = 20_000_000
+MAX_DISCONNECTED_TX_POOL_BYTES = 80_000_000
 
 class MempoolUpdateFromBlockTest(BitcoinTestFramework):
     def set_test_params(self):
@@ -126,7 +126,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
         assert_equal(self.nodes[0].getrawmempool(), [])
 
         # Set up empty fork blocks ahead of time, needs to be longer than full fork made later
-        fork_blocks = create_empty_fork(self.nodes[0], fork_length=60)
+        fork_blocks = create_empty_fork(self.nodes[0], fork_length=100)
 
         large_std_txs = []
         # Add children to ensure they're recursively removed if disconnectpool trimming of parent occurs
@@ -134,7 +134,7 @@ class MempoolUpdateFromBlockTest(BitcoinTestFramework):
         aggregate_serialized_size = 0
         while aggregate_serialized_size < MAX_DISCONNECTED_TX_POOL_BYTES:
             # Mine parents in FIFO order via fee ordering
-            large_std_txs.append(wallet.create_self_transfer(target_vsize=parent_target_vsize, fee=Decimal("0.00400000") - (Decimal("0.00001000") * len(large_std_txs))))
+            large_std_txs.append(wallet.create_self_transfer(target_vsize=parent_target_vsize, fee=Decimal("0.00400000") - (Decimal("0.00000400") * len(large_std_txs))))
             small_child_txs.append(wallet.create_self_transfer(utxo_to_spend=large_std_txs[-1]['new_utxo']))
             # Slight underestimate of dynamic cost, so we'll be over during reorg
             aggregate_serialized_size += len(large_std_txs[-1]["tx"].serialize())

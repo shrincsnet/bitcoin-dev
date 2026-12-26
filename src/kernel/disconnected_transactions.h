@@ -5,6 +5,7 @@
 #ifndef BITCOIN_KERNEL_DISCONNECTED_TRANSACTIONS_H
 #define BITCOIN_KERNEL_DISCONNECTED_TRANSACTIONS_H
 
+#include <consensus/consensus.h>
 #include <primitives/transaction.h>
 #include <util/hasher.h>
 
@@ -14,8 +15,18 @@
 #include <unordered_map>
 #include <vector>
 
-/** Maximum bytes for transactions to store for processing during reorg */
-inline constexpr unsigned int MAX_DISCONNECTED_TX_POOL_BYTES{20'000'000};
+/**
+ * Number of full blocks whose transactions are kept for processing during a reorg. A deeper reorg
+ * may evict transactions, those nearest the old tip first (see "Order of queuedTx" below).
+ */
+inline constexpr unsigned int DISCONNECTED_TX_POOL_BLOCKS{10};
+/**
+ * Maximum bytes for transactions to store for processing during reorg. In memory a full block
+ * takes more than its serialized size: from about 1.05 times MAX_BLOCK_SERIALIZED_SIZE for blocks
+ * of large post-quantum spends (5,777-byte P2MR/SHRINCS transactions) to about 1.6 times for blocks
+ * of small witness spends, so allow twice the serialized size per block.
+ */
+inline constexpr unsigned int MAX_DISCONNECTED_TX_POOL_BYTES{DISCONNECTED_TX_POOL_BLOCKS * 2 * MAX_BLOCK_SERIALIZED_SIZE};
 /**
  * DisconnectedBlockTransactions
 
