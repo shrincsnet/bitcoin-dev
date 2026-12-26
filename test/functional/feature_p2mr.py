@@ -25,6 +25,7 @@ from test_framework.messages import (
     CTxIn,
     CTxInWitness,
     CTxOut,
+    ser_string_vector,
 )
 from test_framework.p2mr import (
     ECC_KEY_VERSION_HYBRID_SECP256K1,
@@ -57,6 +58,7 @@ from test_framework.script import (
     OP_0,
     OP_1,
     OP_2,
+    OP_2DUP,
     OP_CHECKMULTISIG,
     OP_CHECKSIG,
     OP_CHECKSIGADD,
@@ -65,6 +67,7 @@ from test_framework.script import (
     OP_NOT,
     OP_NUMEQUAL,
     OP_TRUE,
+    OP_VERIFY,
     SIGHASH_ALL,
     SIGHASH_ANYONECANPAY,
     SIGHASH_NONE,
@@ -85,6 +88,14 @@ AMOUNT = 100_000
 FEE = 20_000
 # A descriptor that anyone can spend, for the coinbase of blocks made with generateblock.
 ANYONE = "raw(51)"
+# The validation weight budget of an input, as in BIP 342: the size of its serialized
+# witness plus VALIDATION_WEIGHT_OFFSET, less VALIDATION_WEIGHT_PER_SIGOP_PASSED for each
+# check of a signature that is not empty.
+VALIDATION_WEIGHT_OFFSET = 50
+VALIDATION_WEIGHT_PER_SIGOP_PASSED = 50
+# The checks of the leaves that use up the budget, in each leaf version.
+WEIGHT_CHECKS_PQC = 30
+WEIGHT_CHECKS_ECC = 12
 
 ERR_SHRINCS = "Invalid SHRINCS signature"
 ERR_P521 = "Invalid P-521 Schnorr signature"
@@ -94,6 +105,7 @@ ERR_HASHTYPE = "Invalid Schnorr signature hash type"
 ERR_PUBKEY_SIZE = "Public key of a known type has the wrong size"
 ERR_EMPTY_PUBKEY = "Empty public key in tapscript"
 ERR_PUSH_SIZE = "Push value size limit exceeded"
+ERR_WEIGHT = "Too much signature validation relative to witness weight"
 ERR_CONTROL_BIT = "The lowest bit of the first byte of a P2MR control block must be set"
 ERR_CONTROL_SIZE = "Invalid Taproot control block size"
 ERR_MISMATCH = "Witness program hash mismatch"
@@ -220,6 +232,11 @@ class P2MRTest(BitcoinTestFramework):
         e_hybrid2 = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey2, self.secp_pubkey2)
         e_hybrid_bad_secp = ecc_hybrid_secp256k1_pubkey(self.p521_pubkey1, bad_secp)
         pqc, ecc = LEAF_VERSION_PQC, LEAF_VERSION_ECC
+
+        def weight_leaf(key, checks):
+            """A script that drops an element, then checks the signature under it with key, checks times."""
+            return CScript([OP_DROP, key] + [OP_2DUP, OP_CHECKSIG, OP_VERIFY] * (checks - 1) + [OP_CHECKSIG])
+
         self.tree = p2mr_construct([
             ("pqc_shrincs", CScript([k_shrincs1, OP_CHECKSIG]), pqc),
             ("pqc_shrincs2", CScript([k_shrincs2, OP_CHECKSIG]), pqc),
@@ -245,6 +262,7 @@ class P2MRTest(BitcoinTestFramework):
             ("pqc_long_push", CScript([bytes(MAX_PQC_SCRIPT_ELEMENT_SIZE + 1), OP_DROP, OP_TRUE]), pqc),
             ("pqc_checkmultisig", CScript([OP_0, OP_0, OP_0, OP_CHECKMULTISIG, OP_DROP, OP_TRUE]), pqc),
             ("pqc_op_success", CScript(b"\x50"), pqc),
+            ("pqc_weight", weight_leaf(k_shrincs1, WEIGHT_CHECKS_PQC), pqc),
             ("ecc_p521", CScript([self.p521_pubkey1, OP_CHECKSIG]), ecc),
             ("ecc_2of2", CScript([self.p521_pubkey1, OP_CHECKSIGVERIFY, self.p521_pubkey2, OP_CHECKSIG]), ecc),
             ("ecc_not", CScript([self.p521_pubkey1, OP_CHECKSIG, OP_NOT]), ecc),
@@ -259,6 +277,7 @@ class P2MRTest(BitcoinTestFramework):
             ("ecc_empty_key", CScript([b"", OP_CHECKSIG, OP_NOT]), ecc),
             ("ecc_drop", CScript([OP_DROP, OP_TRUE]), ecc),
             ("ecc_true", CScript([OP_TRUE]), ecc),
+            ("ecc_weight", weight_leaf(self.p521_pubkey1, WEIGHT_CHECKS_ECC), ecc),
             ("tapscript", CScript([OP_0]), 0xc0),
             ("unknown_leaf_version", CScript([OP_0]), 0xc6),
         ])
@@ -295,6 +314,19 @@ class P2MRTest(BitcoinTestFramework):
 
         def ecc_hybrid(p521_key=e1, secp_key=k1, hash_type=0, key_version=EH):
             return lambda s: [sign_ecc_hybrid_secp256k1(p521_key, secp_key, s.sighash(hash_type, key_version), hash_type)]
+
+        def weight(sign, checks, left):
+            """A signature that the leaf checks checks times, under an element that the leaf drops,
+            of a size that leaves left of the validation weight budget once the checks are paid."""
+            def stack(s):
+                sig = sign(s)[0]
+                rest = [bytes(s.leaf.script), p2mr_control_block(s.leaf)]
+                room = VALIDATION_WEIGHT_PER_SIGOP_PASSED * checks + left - VALIDATION_WEIGHT_OFFSET - len(ser_string_vector([sig] + rest))
+                pad = bytes(room - 1 if room <= 253 else room - 3)
+                budget = len(ser_string_vector([sig, pad] + rest)) + VALIDATION_WEIGHT_OFFSET
+                assert_equal(budget - VALIDATION_WEIGHT_PER_SIGOP_PASSED * checks, left)
+                return [sig, pad]
+            return stack
 
         def changed(stack, change):
             return lambda s: [change(stack(s)[0])]
@@ -467,6 +499,11 @@ class P2MRTest(BitcoinTestFramework):
             # Other leaf versions.
             Case("leaf version 0xc0 is undefined", "tapscript", lambda s: [], nonstandard=NONSTD_LEAF_VERSION),
             Case("leaf version 0xc6 is undefined", "unknown_leaf_version", lambda s: [], nonstandard=NONSTD_LEAF_VERSION),
+            # The validation weight budget, in both leaf versions: used up exactly, or short by one.
+            Case(f"SHRINCS, {WEIGHT_CHECKS_PQC} checks of one signature, validation weight used up", "pqc_weight", weight(shrincs(), WEIGHT_CHECKS_PQC, 0)),
+            Case(f"SHRINCS, {WEIGHT_CHECKS_PQC} checks of one signature, validation weight short by one", "pqc_weight", weight(shrincs(), WEIGHT_CHECKS_PQC, -1), ERR_WEIGHT),
+            Case(f"P-521, {WEIGHT_CHECKS_ECC} checks of one signature, validation weight used up", "ecc_weight", weight(ecc(), WEIGHT_CHECKS_ECC, 0), ecc=True),
+            Case(f"P-521, {WEIGHT_CHECKS_ECC} checks of one signature, validation weight short by one", "ecc_weight", weight(ecc(), WEIGHT_CHECKS_ECC, -1), ERR_WEIGHT, ecc=True),
             # The Merkle tree and the control block.
             Case("lowest bit of the control block not set", "pqc_shrincs", shrincs(), ERR_CONTROL_BIT, control=lambda c: bytes([c[0] & 0xfe]) + c[1:]),
             Case("other leaf version than committed to", "pqc_shrincs", shrincs(), ERR_MISMATCH, nonstandard=NONSTD_WITNESS, control=lambda c: bytes([LEAF_VERSION_ECC | 1]) + c[1:]),
