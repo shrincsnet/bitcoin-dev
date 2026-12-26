@@ -615,8 +615,16 @@ class P2MRTest(BitcoinTestFramework):
         hybrid3_case = Case("hybrid secp256k1", "pqc_hybrid3", lambda s: [sign_pqc_hybrid_secp256k1(self.shrincs3, self.p521_seckey1, self.secp_seckey1, s.sighash(SIGHASH_ALL, KEY_TYPE_HYBRID_SECP256K1), SIGHASH_ALL)])
         hybrid3_tx = self.spend(*coins[5], self.tree.leaves["pqc_hybrid3"], hybrid3_case)
         node.sendrawtransaction(hybrid3_tx.serialize().hex())
-        self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx])
+        self.log.info("Outputs whose spends through the ECC leaf version were dropped or refused can be spent through the PQC leaf version")
+        refused = next((outpoint, spent) for case, outpoint, spent in self.ecc_spends_left if case.nonstandard is None)
+        # The first output's ECC-leaf spend (in_mempool) left the mempool at the trip; the second's was refused.
+        respends = [self.spend(*coins[0], pqc_leaf, pqc_case), self.spend(*refused, pqc_leaf, pqc_case)]
+        for tx in respends:
+            node.sendrawtransaction(tx.serialize().hex())
+        self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx] + respends)
         assert_equal(node.getrawmempool(), [])
+        for tx in respends:
+            assert node.gettxout(tx.txid_hex, 0) is not None
 
         self.log.info("The Tripwire state survives a restart")
         self.restart_node(0)
