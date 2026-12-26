@@ -617,6 +617,7 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(hybrid3_tx.serialize().hex())
         self.mine([in_mempool_pqc, self.spend(*coins[4], pqc_leaf, pqc_case), hybrid3_tx])
         assert_equal(node.getrawmempool(), [])
+        self.reorg_tripping_block(trip_hash, trip_height, utxos_before, later)
 
         self.log.info("The Tripwire state survives a restart")
         self.restart_node(0)
@@ -624,22 +625,28 @@ class P2MRTest(BitcoinTestFramework):
         self.connect_nodes(0, 2)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
+        self.reorg_tripping_block(trip_hash, trip_height, utxos_before, later)
 
+        self.log.info("A node that does not enforce P2MR follows the chain")
+        self.sync_blocks()
+        assert_equal(self.nodes[2].getbestblockhash(), node.getbestblockhash())
+
+    def reorg_tripping_block(self, trip_hash, trip_height, utxos_before, ecc_spend):
+        node = self.nodes[0]
         self.log.info("A reorganization of the tripping block undoes it")
         tip = node.getbestblockhash()
         node.invalidateblock(trip_hash)
         assert_equal(node.getblockcount(), trip_height - 1)
         assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
-        assert_equal(node.testmempoolaccept([later.serialize().hex()])[0]["allowed"], True)
+        node.sendrawtransaction(ecc_spend.serialize().hex())
+        assert ecc_spend.txid_hex in node.getrawmempool()
+        self.log.info("When the tripping block comes back, spends through the ECC leaf version leave the mempool again")
         node.reconsiderblock(trip_hash)
         assert_equal(node.getbestblockhash(), tip)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
-        assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
-
-        self.log.info("A node that does not enforce P2MR follows the chain")
-        self.sync_blocks()
-        assert_equal(self.nodes[2].getbestblockhash(), node.getbestblockhash())
+        assert_equal(node.getrawmempool(), [])
+        assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, ecc_spend.serialize().hex())
 
     def fund_ecc_spends_for_tripwire(self):
         """Fund again the valid spends through the ECC leaf version: they are invalid once the Tripwire is tripped."""
