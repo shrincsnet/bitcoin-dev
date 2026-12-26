@@ -19,6 +19,7 @@ import os
 import sys
 
 from test_framework.crypto import p521
+from test_framework.crypto.shrincs import SHRINCS_SL_SIGNATURE_SIZE
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -62,8 +63,10 @@ from test_framework.script import (
     OP_CHECKSIGADD,
     OP_CHECKSIGVERIFY,
     OP_DROP,
+    OP_EQUALVERIFY,
     OP_NOT,
     OP_NUMEQUAL,
+    OP_SIZE,
     OP_TRUE,
     SIGHASH_ALL,
     SIGHASH_ANYONECANPAY,
@@ -102,6 +105,7 @@ ERR_EVAL_FALSE = "Script evaluated without error but finished with a false/empty
 ERR_CHECKMULTISIG = "OP_CHECKMULTISIG(VERIFY) is not available in tapscript"
 ERR_ECC_DISABLED = "The ECC leaf version of P2MR is disabled"
 ERR_NULLFAIL = "Signature must be zero for failed CHECK(MULTI)SIG operation"
+ERR_EQUALVERIFY = "Script failed an OP_EQUALVERIFY operation"
 
 NONSTD_PUBKEY = "Public key version reserved for soft-fork upgrades"
 NONSTD_LEAF_VERSION = "Taproot version reserved for soft-fork upgrades"
@@ -226,6 +230,8 @@ class P2MRTest(BitcoinTestFramework):
             ("pqc_hybrid", CScript([k_hybrid, OP_CHECKSIG]), pqc),
             ("pqc_2of3", CScript([k_shrincs1, OP_CHECKSIG, k_hybrid, OP_CHECKSIGADD, k_shrincs2, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]), pqc),
             ("pqc_not", CScript([k_shrincs1, OP_CHECKSIG, OP_NOT]), pqc),
+            # Only a stateless signature, by its size (one byte of hash type included), which is above 520 bytes.
+            ("pqc_size", CScript([OP_SIZE, SHRINCS_SL_SIGNATURE_SIZE + 1, OP_EQUALVERIFY, k_shrincs1, OP_CHECKSIG]), pqc),
             ("pqc_hybrid3", CScript([k_hybrid3, OP_CHECKSIG]), pqc),
             ("pqc_hybrid3_2of3", CScript([k_shrincs1, OP_CHECKSIG, k_hybrid3, OP_CHECKSIGADD, k_hybrid, OP_CHECKSIGADD, OP_2, OP_NUMEQUAL]), pqc),
             ("pqc_hybrid3_not", CScript([k_hybrid3, OP_CHECKSIG, OP_NOT]), pqc),
@@ -329,6 +335,8 @@ class P2MRTest(BitcoinTestFramework):
             Case("SHRINCS, empty signature, negated", "pqc_not", lambda s: [b""]),
             Case("SHRINCS, valid signature, negated", "pqc_not", shrincs(), ERR_EVAL_FALSE),
             Case("SHRINCS, invalid signature, negated", "pqc_not", changed(shrincs(), lambda sig: flip(sig, 40)), ERR_SHRINCS),
+            Case("SHRINCS, size checked with OP_SIZE, stateless signature", "pqc_size", shrincs(stateless=True)),
+            Case("SHRINCS, size checked with OP_SIZE, stateful signature", "pqc_size", shrincs(), ERR_EQUALVERIFY),
             # The PQC leaf version, hybrid keys.
             Case("hybrid, stateful", "pqc_hybrid", hybrid()),
             Case("hybrid, stateless: the largest signature", "pqc_hybrid", hybrid(stateless=True)),
