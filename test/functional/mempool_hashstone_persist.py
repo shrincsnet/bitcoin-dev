@@ -18,6 +18,8 @@ This test covers transactions that are already in it:
   there. Loading the same mempool at that tip drops them.
 """
 
+import time
+
 from test_framework.messages import (
     COutPoint,
     CTransaction,
@@ -90,7 +92,16 @@ class MempoolHashstonePersistTest(BitcoinTestFramework):
         return {self.nodes[0].sendrawtransaction(self.spend(utxos, name)): name for name in names}
 
     def in_mempool(self, sent):
-        return sorted(sent[txid] for txid in self.nodes[0].getrawmempool() if txid in sent)
+        """The names of all transactions in the mempool. One that is not in sent shows as its txid."""
+        return sorted(sent.get(txid, txid) for txid in self.nodes[0].getrawmempool())
+
+    def write_mempool_dat(self, txs):
+        """Write a mempool.dat with txs, in version 1 of the format, which is not obfuscated."""
+        with open(self.nodes[0].chain_path / "mempool.dat", "wb") as f:
+            f.write((1).to_bytes(8, "little") + len(txs).to_bytes(8, "little"))
+            for tx in txs:
+                f.write(bytes.fromhex(tx) + int(time.time()).to_bytes(8, "little") + bytes(8))  # entry time, fee delta
+            f.write(bytes(2))  # no other fee deltas, and no unbroadcast transactions
 
     def make_outputs(self):
         scripts = {o: [(n, c[2], c[1]) for n, c in CASES.items() if c[0] == o] for o in ("p2mr", "p2tr")}
@@ -123,15 +134,16 @@ class MempoolHashstonePersistTest(BitcoinTestFramework):
         assert not self.restart(tip + 2, nonstandard=False)
         assert_equal(self.in_mempool(sent), [])
 
-        self.log.info("At a tip of H - 1 they are loaded again")
+        self.log.info("At a tip of H - 1 they are accepted again, and survive a restart")
         assert self.restart(tip + 1, nonstandard=False)
         self.send(utxos, VALID)
         assert self.restart(tip + 1, nonstandard=False)
         assert_equal(self.in_mempool(sent), sorted(VALID))
-        self.generate(node, 1)
+        block = node.getblock(self.generate(node, 1)[0])
+        assert set(sent) <= set(block["tx"])
         assert_equal(node.getrawmempool(), [])
 
-        self.log.info("Spends that activation makes invalid are not in the mempool, before or after a restart")
+        self.log.info("Before activation, a node that accepts non-standard transactions refuses spends that activation makes invalid")
         utxos = self.fund()
         height = node.getblockcount() + 2
         assert not self.restart(height, nonstandard=True)
@@ -140,6 +152,13 @@ class MempoolHashstonePersistTest(BitcoinTestFramework):
             assert_equal((name, res["allowed"]), (name, valid))
         sent = self.send(utxos, VALID)
         assert not self.restart(height, nonstandard=True)
+        assert_equal(self.in_mempool(sent), sorted(VALID))
+
+        self.log.info("It also refuses them when it loads a mempool.dat that contains them")
+        self.stop_node(0)
+        self.write_mempool_dat([self.spend(utxos, name) for name in CASES])
+        with node.assert_debug_log(["Imported mempool transactions from file: 3 succeeded, 3 failed, 0 expired, 0 already there"]):
+            assert not self.restart(height, nonstandard=True)
         assert_equal(self.in_mempool(sent), sorted(VALID))
 
         self.log.info("The mempool that crosses the activation gives a valid template for block H")
@@ -163,6 +182,8 @@ class MempoolHashstonePersistTest(BitcoinTestFramework):
         node.invalidateblock(blocks[1])
         assert_equal(node.getblockcount(), height - 2)
         assert not node.getdeploymentinfo()["deployments"]["hashstone"]["active"]
+        # A reorg does not check the scripts of transactions that stay in the mempool. This is what the node
+        # does today, not a requirement: the spends are valid at every height, so dropping them is safe too.
         assert_equal(self.in_mempool(sent), sorted(VALID))
         self.generateblock(node, output=self.wallet.get_address(), transactions=sorted(sent))
 
