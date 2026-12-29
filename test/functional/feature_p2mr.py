@@ -640,6 +640,25 @@ class P2MRTest(BitcoinTestFramework):
         self.log.info("A node that does not enforce P2MR follows the chain")
         self.sync_blocks()
         assert_equal(self.nodes[2].getbestblockhash(), node.getbestblockhash())
+        self.trip_height, self.trip_hash = trip_height, trip_hash
+
+    def test_tripwire_assumevalid(self):
+        self.log.info("A node that skips script verification below -assumevalid still records the Tripwire")
+        node = self.nodes[1]
+        # Bury the tripping block more than two weeks of proof deep, as -assumevalid requires.
+        self.generate(self.nodes[0], 2100, sync_fun=self.sync_blocks)
+        tip_height, tip_hash = node.getblockcount(), node.getbestblockhash()
+        first_checked = tip_height - 2016
+        with node.assert_debug_log(expected_msgs=[
+            f"Disabling script verification at block #1 ({node.getblockhash(1)}).",
+            f"The P2MR Tripwire is tripped by block {self.trip_hash} at height {self.trip_height}",
+            f"Enabling script verification at block #{first_checked} ({node.getblockhash(first_checked)}): block too recent relative to best header.",
+        ]):
+            self.restart_node(1, extra_args=self.extra_args[1] + ["-reindex-chainstate", f"-assumevalid={tip_hash}"])
+            self.wait_until(lambda: node.getbestblockhash() == tip_hash)
+        assert self.trip_height < first_checked
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], True)
+        assert_equal(node.getp2mrtripwireinfo()["height"], self.trip_height)
 
     def fund_ecc_spends_for_tripwire(self):
         """Fund again the valid spends through the ECC leaf version: they are invalid once the Tripwire is tripped."""
@@ -674,6 +693,7 @@ class P2MRTest(BitcoinTestFramework):
         self.test_depth_zero()
         self.fund_ecc_spends_for_tripwire()
         self.test_tripwire()
+        self.test_tripwire_assumevalid()
 
 
 if __name__ == '__main__':
