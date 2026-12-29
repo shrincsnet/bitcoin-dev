@@ -47,6 +47,18 @@ std::optional<std::string> ScriptResult(const CTransaction& tx, const CTxOut& pr
     return ScriptErrorString(serror);
 }
 
+/** The same, with the signature cache: storing the signatures, as in the mempool, or not, as in a block. */
+std::optional<std::string> CachedScriptResult(const CTransaction& tx, const CTxOut& prevout, script_verify_flags flags, SignatureCache& signature_cache, bool store)
+{
+    PrecomputedTransactionData txdata;
+    txdata.Init(tx, std::vector<CTxOut>{prevout});
+    ScriptError serror;
+    const bool ok{VerifyScript(tx.vin[0].scriptSig, prevout.scriptPubKey, &tx.vin[0].scriptWitness, flags, CachingTransactionSignatureChecker{&tx, 0, prevout.nValue, store, signature_cache, txdata}, &serror)};
+    BOOST_CHECK_EQUAL(ok, serror == SCRIPT_ERR_OK);
+    if (ok) return std::nullopt;
+    return ScriptErrorString(serror);
+}
+
 std::optional<std::string> OptionalString(const UniValue& value)
 {
     if (value.isNull()) return std::nullopt;
@@ -61,6 +73,7 @@ const script_verify_flags CONSENSUS_FLAGS{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_DER
 BOOST_AUTO_TEST_CASE(script_vectors)
 {
     const UniValue vectors{read_json(json_tests::p2mr_script_vectors)};
+    SignatureCache signature_cache{DEFAULT_SIGNATURE_CACHE_BYTES};
     size_t valid{0}, ecc{0};
     for (const UniValue& vec : vectors.getValues()) {
         const std::string comment{vec["comment"].get_str()};
@@ -91,6 +104,11 @@ BOOST_AUTO_TEST_CASE(script_vectors)
         }
         // The flag does nothing without the P2MR rules.
         BOOST_CHECK_MESSAGE(!ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR_ECC_DISABLED), comment);
+        // With the signature cache: not storing, as in a block, and storing, as in the mempool,
+        // then from the cache, storing and not storing.
+        for (const bool store : {false, true, true, false}) {
+            BOOST_CHECK_MESSAGE(CachedScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, signature_cache, store) == error, comment);
+        }
 
         // The outputs are P2MR outputs, with a bech32m address of witness version 2.
         std::vector<std::vector<unsigned char>> solutions;
@@ -144,13 +162,10 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
         const bool is_ecc{vec["leaf_version"].getInt<int>() == P2MR_LEAF_ECC};
         const auto disabled{ScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_P2MR_ECC_DISABLED)};
         BOOST_CHECK_MESSAGE(disabled == (is_ecc ? ScriptErrorString(SCRIPT_ERR_P2MR_ECC_DISABLED) : error), comment);
-        // With the signature cache: a second check gets its results from the cache.
-        for (int i = 0; i < 2; ++i) {
-            PrecomputedTransactionData txdata;
-            txdata.Init(tx, std::vector<CTxOut>{prevout});
-            ScriptError serror;
-            const bool ok{VerifyScript(tx.vin[0].scriptSig, prevout.scriptPubKey, &tx.vin[0].scriptWitness, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, CachingTransactionSignatureChecker{&tx, 0, prevout.nValue, /*storeIn=*/true, signature_cache, txdata}, &serror)};
-            BOOST_CHECK_MESSAGE(ok == !error, comment);
+        // With the signature cache: not storing, as in a block, and storing, as in the mempool,
+        // then from the cache, storing and not storing.
+        for (const bool store : {false, true, true, false}) {
+            BOOST_CHECK_MESSAGE(CachedScriptResult(tx, prevout, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, signature_cache, store) == error, comment);
         }
 
         // The parts of the witness.
