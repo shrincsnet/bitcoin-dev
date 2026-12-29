@@ -588,6 +588,8 @@ class P2MRTest(BitcoinTestFramework):
         node.sendrawtransaction(in_mempool.serialize().hex())
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
+        pre_trip_mempool = str(node.chain_path / "pre_trip_mempool.dat")
+        os.rename(node.savemempool()["filename"], pre_trip_mempool)
         utxos_before = node.gettxoutsetinfo()["txouts"]
         self.mine([in_block, trip])
         trip_height = node.getblockcount()
@@ -602,6 +604,19 @@ class P2MRTest(BitcoinTestFramework):
         self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
         assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, in_mempool.serialize().hex())
+        self.log.info("The others keep their time and fee delta across a restart, and a mempool.dat saved before the trip does not bring the spends back")
+        node.prioritisetransaction(in_mempool_pqc.txid_hex, 0, FEE)
+        entry = node.getmempoolentry(in_mempool_pqc.txid_hex)
+        # A later clock, so that a reset entry time would show.
+        self.restart_node(0, extra_args=self.extra_args[0] + [f"-mocktime={entry['time'] + 60}"])
+        assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
+        reloaded = node.getmempoolentry(in_mempool_pqc.txid_hex)
+        assert_equal((reloaded["time"], reloaded["fees"]), (entry["time"], entry["fees"]))
+        assert_equal(node.importmempool(pre_trip_mempool), {})
+        assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
+        node.setmocktime(0)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(0, 2)
         self.log.info("Later blocks cannot have them, whatever the script and the key: P-521 or P-521+secp256k1")
         for tx in (in_mempool, later):
             assert_raises_rpc_error(-25, ERR_ECC_DISABLED, node.generateblock, ANYONE, [tx.serialize().hex()], called_by_framework=True)
