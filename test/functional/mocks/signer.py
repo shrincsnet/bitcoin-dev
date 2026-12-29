@@ -23,13 +23,20 @@ def enumerate(args):
 def getdescriptors(args):
     xpub = "tpubD6NzVbkrYhZ4WaWSyoBvQwbpLkojyoTZPRsgXELWz3Popb3qkjcJyJUGLnL4qHHoQvao8ESaAstxYSnhyswJ76uZPStJRJCTKvosUCJZL5B"
 
+    # Optionally append extra receive descriptors listed in the "mock_descriptors" file
+    extra_receive = []
+    mock_descriptors_path = os.path.join(os.getcwd(), "mock_descriptors")
+    if os.path.isfile(mock_descriptors_path):
+        with open(mock_descriptors_path, "r") as f:
+            extra_receive = f.read().split()
+
     sys.stdout.write(json.dumps({
         "receive": [
             "pkh([00000001/44h/1h/" + args.account + "']" + xpub + "/0/*)#aqllu46s",
             "sh(wpkh([00000001/49h/1h/" + args.account + "']" + xpub + "/0/*))#5dh56mgg",
             "wpkh([00000001/84h/1h/" + args.account + "']" + xpub + "/0/*)#h62dxaej",
             "tr([00000001/86h/1h/" + args.account + "']" + xpub + "/0/*)#pcd5w87f"
-        ],
+        ] + extra_receive,
         "internal": [
             "pkh([00000001/44h/1h/" + args.account + "']" + xpub + "/1/*)#v567pq2g",
             "sh(wpkh([00000001/49h/1h/" + args.account + "']" + xpub + "/1/*))#pvezzyah",
