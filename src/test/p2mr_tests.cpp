@@ -296,8 +296,10 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(MaySpendP2MREccLeaf(CTransaction{mtx}));
     stack = {{}, std::vector<unsigned char>(65, P2MR_LEAF_ECC)};
     BOOST_CHECK(MaySpendP2MREccLeaf(CTransaction{mtx}));
-    // With an annex.
+    // With an annex, of one byte or more.
     stack.push_back({ANNEX_TAG});
+    BOOST_CHECK(MaySpendP2MREccLeaf(CTransaction{mtx}));
+    stack.back() = {ANNEX_TAG, 0x01, 0x02};
     BOOST_CHECK(MaySpendP2MREccLeaf(CTransaction{mtx}));
     // Another leaf version, a control block of another size, and a single element.
     stack = {{}, {P2MR_LEAF_PQC | 1}};
