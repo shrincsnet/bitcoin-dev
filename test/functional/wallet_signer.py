@@ -10,6 +10,8 @@ See also rpc_signer.py for tests without wallet context.
 import os
 import sys
 
+from test_framework.descriptors import descsum_create
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import (
     assert_equal,
@@ -56,6 +58,7 @@ class WalletSignerTest(BitcoinTestFramework):
 
     def run_test(self):
         self.test_valid_signer()
+        self.test_non_ranged_signer_descriptor()
         self.test_disconnected_signer()
         self.restart_node(1, [f"-signer={self.mock_invalid_signer_path()}", "-keypool=10"])
         self.test_invalid_signer()
@@ -220,6 +223,26 @@ class WalletSignerTest(BitcoinTestFramework):
         assert_greater_than(res["fee"], res["origfee"])
         assert_equal(res["errors"], [])
 
+
+    def test_non_ranged_signer_descriptor(self):
+        self.log.info('Test that non-ranged signer descriptors are not made active')
+        # A P2MR addr() descriptor has output type bech32m. Listed after tr(),
+        # it must not replace the ranged bech32m descriptor.
+        p2mr_addr = encode_segwit_address("bcrt", 2, bytes(32))
+        mock_descriptors = os.path.join(self.nodes[1].cwd, "mock_descriptors")
+        with open(mock_descriptors, "w") as f:
+            f.write(descsum_create(f"addr({p2mr_addr})"))
+        try:
+            self.nodes[1].createwallet(wallet_name='hww_non_ranged', disable_private_keys=True, external_signer=True)
+        finally:
+            os.remove(mock_descriptors)
+        hww = self.nodes[1].get_wallet_rpc('hww_non_ranged')
+
+        assert_equal(hww.getnewaddress(address_type="bech32m"), "bcrt1phw4cgpt6cd30kz9k4wkpwm872cdvhss29jga2xpmftelhqll62ms4e9sqj")
+        descs = hww.listdescriptors()["descriptors"]
+        assert_equal(len(descs), 8)
+        assert all(d["desc"].startswith(("pkh(", "sh(", "wpkh(", "tr(")) for d in descs)
+        hww.unloadwallet()
 
     def test_disconnected_signer(self):
         self.log.info('Test disconnected external signer')
