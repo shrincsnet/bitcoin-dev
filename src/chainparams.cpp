@@ -39,7 +39,12 @@ static void HandleDeploymentArgs(const ArgsManager& args, CChainParams::Deployme
 
         const auto deployment_name{arg.substr(0, found)};
         if (const auto buried_deployment = GetBuriedDeployment(deployment_name)) {
-            options.activation_heights[*buried_deployment] = *height;
+            // A repeat with the same height is harmless, but with another height
+            // it would be ambiguous which one applies.
+            const auto [it, inserted]{options.activation_heights.emplace(*buried_deployment, *height)};
+            if (!inserted && it->second != *height) {
+                throw std::runtime_error(strprintf("Conflicting height value (%s) for -testactivationheight=name@height.", arg));
+            }
         } else {
             throw std::runtime_error(strprintf("Invalid name (%s) for -testactivationheight=name@height.", arg));
         }

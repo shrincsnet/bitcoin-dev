@@ -192,6 +192,24 @@ class BlockchainTest(BitcoinTestFramework):
             extra_args=['-testactivationheight='],
             expected_msg='Error: Invalid format () for -testactivationheight=name@height.',
         )
+        # Conflicting heights for one deployment must fail, not have one silently win.
+        self.nodes[0].assert_start_raises_init_error(
+            extra_args=['-testactivationheight=p2mr@1', '-testactivationheight=p2mr@100'],
+            expected_msg='Error: Conflicting height value (p2mr@100) for -testactivationheight=name@height.',
+        )
+        # Also across sources: the line appended to bitcoin.conf lands in its last
+        # section, [regtest], and config file values come after the command line.
+        conf = self.nodes[0].bitcoinconf.read_text()
+        self.nodes[0].bitcoinconf.write_text(conf + "testactivationheight=p2mr@1000\n")
+        self.nodes[0].assert_start_raises_init_error(
+            extra_args=['-testactivationheight=p2mr@100'],
+            expected_msg='Error: Conflicting height value (p2mr@1000) for -testactivationheight=name@height.',
+        )
+        # An identical repeat is not ambiguous, so the node starts.
+        self.start_node(0, extra_args=['-testactivationheight=p2mr@1000'])
+        assert_equal(self.nodes[0].getdeploymentinfo()['deployments']['p2mr']['height'], 1000)
+        self.stop_node(0)
+        self.nodes[0].bitcoinconf.write_text(conf)
         self.start_node(0, extra_args=[
             '-stopatheight=207',
             '-prune=550',
