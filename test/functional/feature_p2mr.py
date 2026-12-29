@@ -165,12 +165,12 @@ class P2MRTest(BitcoinTestFramework):
         self.wallet.sendrawtransaction(from_node=self.nodes[0], tx_hex=tx.serialize().hex())
         return [(COutPoint(tx.txid_int, 1 + i), tx.vout[1 + i]) for i in range(len(scripts))]
 
-    def spend(self, outpoint, spent, leaf, case):
-        """Build the transaction of a Case."""
+    def spend(self, outpoint, spent, leaf, case, output=None):
+        """Build the transaction of a Case. It pays FEE, unless an output is given."""
         tx = CTransaction()
         tx.version = 2
         tx.vin = [CTxIn(outpoint, nSequence=0xfffffffd)]
-        tx.vout = [CTxOut(AMOUNT - FEE, self.wallet.get_output_script())]
+        tx.vout = [output or CTxOut(AMOUNT - FEE, self.wallet.get_output_script())]
         stack = case.stack(Signer(tx, spent, leaf, case.annex))
         script = bytes(leaf.script)
         if case.script is not None:
@@ -576,6 +576,12 @@ class P2MRTest(BitcoinTestFramework):
         tripwires, coins = funded[:2], funded[2:]
         ecc_leaf, pqc_leaf = self.tree.leaves["ecc_p521"], self.tree.leaves["pqc_shrincs"]
 
+        def package(coin):
+            """A spend through the ECC leaf version that pays no fee, and a PQC child that pays for it."""
+            parent = self.spend(*coin, ecc_leaf, ecc_case, CTxOut(AMOUNT, self.tree.scriptPubKey))
+            child = self.spend(COutPoint(parent.txid_int, 0), parent.vout[0], pqc_leaf, pqc_case)
+            return parent, child
+
         self.log.info("A Tripwire output cannot be spent without its key")
         bad = self.spend(*tripwires[0], leaf, Case("bad", None, lambda s: [sign_ecc(self.p521_seckey1, s.sighash(0))]))
         self.check_invalid(bad, ERR_P521)
@@ -587,6 +593,12 @@ class P2MRTest(BitcoinTestFramework):
         later = self.spend(*coins[3], ecc_leaf, ecc_case)
         node.sendrawtransaction(in_mempool.serialize().hex())
         node.sendrawtransaction(in_mempool_pqc.serialize().hex())
+        self.log.info("A package can have a spend through the ECC leaf version")
+        parent, child = package(coins[6])
+        res = node.submitpackage([parent.serialize().hex(), child.serialize().hex()])
+        assert_equal(res["package_msg"], "success")
+        assert_equal(res["tx-results"][parent.wtxid_hex]["fees"]["effective-includes"], [parent.wtxid_hex, child.wtxid_hex])
+        assert_equal(set(node.getrawmempool()), {in_mempool.txid_hex, in_mempool_pqc.txid_hex, parent.txid_hex, child.txid_hex})
         trip = self.spend(*tripwires[0], leaf, tripwire_case)
         utxos_before = node.gettxoutsetinfo()["txouts"]
         self.mine([in_block, trip])
@@ -599,9 +611,15 @@ class P2MRTest(BitcoinTestFramework):
         # Two inputs are spent, two outputs and the block's coinbase are made, and the marker is added.
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before + 1 + 1)
 
-        self.log.info("Spends through the ECC leaf version leave the mempool, others stay")
+        self.log.info("Spends through the ECC leaf version leave the mempool with their descendants, others stay")
         assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, in_mempool.serialize().hex())
+        self.log.info("A package with a spend through the ECC leaf version is rejected")
+        parent, child = package(coins[7])
+        res = node.submitpackage([parent.serialize().hex(), child.serialize().hex()])
+        assert_equal(res["package_msg"], "transaction failed")
+        assert ERR_ECC_DISABLED in res["tx-results"][parent.wtxid_hex]["error"]
+        assert_equal(node.getrawmempool(), [in_mempool_pqc.txid_hex])
         self.log.info("Later blocks cannot have them, whatever the script and the key: P-521 or P-521+secp256k1")
         for tx in (in_mempool, later):
             assert_raises_rpc_error(-25, ERR_ECC_DISABLED, node.generateblock, ANYONE, [tx.serialize().hex()], called_by_framework=True)
