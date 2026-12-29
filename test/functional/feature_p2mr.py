@@ -580,6 +580,13 @@ class P2MRTest(BitcoinTestFramework):
         bad = self.spend(*tripwires[0], leaf, Case("bad", None, lambda s: [sign_ecc(self.p521_seckey1, s.sighash(0))]))
         self.check_invalid(bad, ERR_P521)
 
+        self.log.info("Before the Tripwire, a spend through the ECC leaf version is mined from the mempool")
+        mined = self.spend(*coins[6], ecc_leaf, ecc_case)
+        node.sendrawtransaction(mined.serialize().hex())
+        self.confirm()
+        assert mined.txid_hex in node.getblock(node.getbestblockhash())["tx"]
+        assert_equal(node.getrawmempool(), [])
+
         self.log.info("The block that trips the Tripwire can have spends through the ECC leaf version")
         in_mempool = self.spend(*coins[0], ecc_leaf, ecc_case)
         in_block = self.spend(*coins[1], ecc_leaf, ecc_case)
