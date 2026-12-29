@@ -70,6 +70,7 @@ from test_framework.script import (
     SIGHASH_NONE,
     SIGHASH_SINGLE,
 )
+from test_framework.segwit_addr import encode_segwit_address
 from test_framework.test_framework import (
     BitcoinTestFramework,
     SkipTest,
@@ -488,8 +489,14 @@ class P2MRTest(BitcoinTestFramework):
         assert "p2mr" not in self.nodes[2].getdeploymentinfo()["deployments"]
         assert_equal(node.getp2mrtripwireinfo()["active"], False)
         (outpoint, spent), = self.fund([self.tree.scriptPubKey])
-        assert_equal(node.decodescript(self.tree.scriptPubKey.hex())["type"], "witness_v2_p2mr")
-        assert node.decodescript(self.tree.scriptPubKey.hex())["address"].startswith("bcrt1z")
+        decoded = node.decodescript(self.tree.scriptPubKey.hex())
+        assert_equal(decoded["type"], "witness_v2_p2mr")
+        # The address is the Bech32m encoding of the program, and P2MR is not wrapped.
+        address = encode_segwit_address("bcrt", 2, self.tree.scriptPubKey[2:])
+        assert_equal(decoded["address"], address)
+        assert "p2sh" not in decoded
+        assert "segwit" not in decoded
+        assert_equal(node.validateaddress(address)["scriptPubKey"], self.tree.scriptPubKey.hex())
         self.confirm()
         leaf = self.tree.leaves["pqc_shrincs"]
         tx = self.spend(outpoint, spent, leaf, Case("garbage", "pqc_shrincs", lambda s: [bytes(600)]))
