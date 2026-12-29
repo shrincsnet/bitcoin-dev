@@ -302,6 +302,33 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DUP << OP_EQUAL, P2MR_LEAF_PQC, {large}, sibling, on), SCRIPT_ERR_OK);
 }
 
+/** The leaf versions 0xc2 and 0xc4 of P2MR follow the BIP 342 rules on OP_CHECKMULTISIG(VERIFY)
+ *  and OP_SUCCESSx, and the Tripwire rejects a 0xc4 leaf before its OP_SUCCESSx is seen. */
+BOOST_AUTO_TEST_CASE(p2mr_leaf_versions_tapscript_rules)
+{
+    const script_verify_flags base{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT | SCRIPT_VERIFY_P2MR};
+    const std::vector<unsigned char> sibling(32, 0x11);
+    const CScript multisig{CScript{} << OP_0 << OP_0 << OP_0 << OP_CHECKMULTISIG};
+    const CScript multisigverify{CScript{} << OP_0 << OP_0 << OP_0 << OP_CHECKMULTISIGVERIFY << OP_TRUE};
+    const CScript success{CScript{} << OP_RESERVED}; // 0x50, OP_SUCCESS80
+    const std::vector<unsigned char> large(MAX_P2MR_PQC_SCRIPT_ELEMENT_SIZE + 1, 0x07);
+    const std::vector<std::vector<unsigned char>> deep(MAX_STACK_SIZE + 1);
+    for (const uint8_t version : {P2MR_LEAF_PQC, P2MR_LEAF_ECC}) {
+        BOOST_CHECK_EQUAL(SpendP2MR(multisig, version, {}, sibling, base), SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
+        BOOST_CHECK_EQUAL(SpendP2MR(multisigverify, version, {}, sibling, base), SCRIPT_ERR_TAPSCRIPT_CHECKMULTISIG);
+        // OP_SUCCESSx ends the script with success, whatever the stack, and is non-standard.
+        BOOST_CHECK_EQUAL(SpendP2MR(success, version, {}, sibling, base), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(SpendP2MR(success, version, {large}, sibling, base), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(SpendP2MR(success, version, deep, sibling, base), SCRIPT_ERR_OK);
+        BOOST_CHECK_EQUAL(SpendP2MR(success, version, {}, sibling, base | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+    }
+    // After the trip, no 0xc4 leaf can be spent, one with OP_SUCCESSx included.
+    const script_verify_flags tripped{base | SCRIPT_VERIFY_P2MR_ECC_DISABLED};
+    BOOST_CHECK_EQUAL(SpendP2MR(success, P2MR_LEAF_ECC, {}, sibling, tripped), SCRIPT_ERR_P2MR_ECC_DISABLED);
+    BOOST_CHECK_EQUAL(SpendP2MR(success, P2MR_LEAF_ECC, {}, sibling, tripped | SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS), SCRIPT_ERR_P2MR_ECC_DISABLED);
+    BOOST_CHECK_EQUAL(SpendP2MR(success, P2MR_LEAF_PQC, {}, sibling, tripped), SCRIPT_ERR_OK);
+}
+
 /** SHRINCSnet activates HashCover at height 1850. No other network does, unless told to. */
 BOOST_AUTO_TEST_CASE(activation_height)
 {
