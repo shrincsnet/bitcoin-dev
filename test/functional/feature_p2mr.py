@@ -637,6 +637,38 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
         assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, later.serialize().hex())
 
+        self.log.info("A reorganization onto a heavier branch without the tripping block undoes it")
+        other = self.nodes[1]
+        self.disconnect_nodes(0, 1)
+        self.disconnect_nodes(0, 2)
+        other.invalidateblock(trip_hash)
+        fork_hash = self.generateblock(other, ANYONE, [later.serialize().hex()], sync_fun=self.no_op)["hash"]
+        for _ in range(2):
+            self.generateblock(other, ANYONE, [], sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.sync_blocks(self.nodes[:2])
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
+        assert_equal(node.gettxout(later.txid_hex, 0, include_mempool=False)["confirmations"], 3)
+
+        self.log.info("A reorganization onto a heavier branch with the tripping block evicts spends through the ECC leaf version and their descendants")
+        self.disconnect_nodes(0, 1)
+        pending = self.spend(*coins[6], ecc_leaf, ecc_case)
+        node.sendrawtransaction(pending.serialize().hex())
+        self.wallet.scan_tx(node.decoderawtransaction(pending.serialize().hex()))
+        self.wallet.send_self_transfer(from_node=node, utxo_to_spend=self.wallet.get_utxo(txid=pending.txid_hex))
+        other.invalidateblock(fork_hash)
+        other.reconsiderblock(trip_hash)
+        for _ in range(2):
+            self.generateblock(other, ANYONE, [], sync_fun=self.no_op)
+        self.connect_nodes(0, 1)
+        self.connect_nodes(0, 2)
+        self.sync_blocks(self.nodes[:2])
+        assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
+        # The spend through the ECC leaf version of the branch left is not added back.
+        assert_equal(node.getrawmempool(), [])
+        for tx in (pending, later):
+            assert_raises_rpc_error(-26, ERR_ECC_DISABLED, node.sendrawtransaction, tx.serialize().hex())
+
         self.log.info("A node that does not enforce P2MR follows the chain")
         self.sync_blocks()
         assert_equal(self.nodes[2].getbestblockhash(), node.getbestblockhash())
