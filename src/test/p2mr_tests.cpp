@@ -12,10 +12,12 @@
 #include <policy/policy.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
+#include <script/descriptor.h>
 #include <script/interpreter.h>
 #include <script/p2mr.h>
 #include <script/script_error.h>
 #include <script/sigcache.h>
+#include <script/signingprovider.h>
 #include <script/solver.h>
 #include <streams.h>
 #include <test/data/p2mr_hybrid_secp256k1_vectors.json.h>
@@ -249,6 +251,28 @@ BOOST_AUTO_TEST_CASE(address)
     BOOST_CHECK_EQUAL(EncodeDestination(extracted), address);
     // Other sizes of witness v2 programs are not P2MR.
     BOOST_CHECK(Solver(CScript{} << OP_2 << std::vector<unsigned char>(20), solutions) == TxoutType::WITNESS_UNKNOWN);
+    SelectParams(ChainType::REGTEST);
+}
+
+BOOST_AUTO_TEST_CASE(infer_descriptor)
+{
+    SelectParams(ChainType::MAIN);
+    const std::string address{"bc1zzmv50jjgxxhww6ve4g5zpewrkjqhr06fyujpm20tuezdlxmfphcqfc80ve"};
+    const CScript script{GetScriptForDestination(DecodeDestination(address))};
+    FlatSigningProvider provider;
+    const std::string bare{"addr(" + address + ")"};
+    BOOST_CHECK_EQUAL(InferDescriptor(script, provider)->ToString(), bare + "#" + GetDescriptorChecksum(bare));
+    // There is no descriptor for P2MR inside P2SH, and addr() is top level only, so
+    // the P2SH output infers to addr() even when the redeemScript is known.
+    provider.scripts.emplace(CScriptID{script}, script);
+    const CScript p2sh{GetScriptForDestination(ScriptHash{script})};
+    const std::string wrapped{"addr(" + EncodeDestination(ScriptHash{script}) + ")"};
+    const std::string inferred{InferDescriptor(p2sh, provider)->ToString()};
+    BOOST_CHECK_EQUAL(inferred, wrapped + "#" + GetDescriptorChecksum(wrapped));
+    FlatSigningProvider out;
+    std::string error;
+    const auto parsed{Parse(inferred, out, error, /*require_checksum=*/true)};
+    BOOST_CHECK_MESSAGE(parsed.size() == 1, error);
     SelectParams(ChainType::REGTEST);
 }
 
