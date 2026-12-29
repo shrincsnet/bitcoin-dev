@@ -20,11 +20,13 @@
 #include <streams.h>
 #include <test/data/p2mr_hybrid_secp256k1_vectors.json.h>
 #include <test/data/p2mr_script_vectors.json.h>
+#include <test/util/common.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
 #include <univalue.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
+#include <util/string.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -306,6 +308,29 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
     stack = {{P2MR_LEAF_ECC | 1}};
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
+}
+
+/** -testactivationheight=p2mr@N sets the P2MR height. Other names and out-of-range heights are rejected. */
+BOOST_AUTO_TEST_CASE(activation_height_option)
+{
+    for (const int height : {0, 500, std::numeric_limits<int>::max() - 1}) {
+        ArgsManager args;
+        args.ForceSetArg("-testactivationheight", "p2mr@" + util::ToString(height));
+        for (const auto chain : {ChainType::SIGNET, ChainType::REGTEST}) {
+            BOOST_CHECK_EQUAL(CreateChainParams(args, chain)->GetConsensus().P2MRHeight, height);
+        }
+    }
+    for (const auto& [arg, reason] : std::vector<std::pair<std::string, std::string>>{
+             {"p2mr@2147483647", "Invalid height value"},
+             {"p2mr@-1", "Invalid height value"},
+             {"P2MR@500", "Invalid name"},
+             {"p2mr2@500", "Invalid name"},
+             {"p2mr500", "Invalid format"},
+         }) {
+        ArgsManager args;
+        args.ForceSetArg("-testactivationheight", arg);
+        BOOST_CHECK_EXCEPTION(CreateChainParams(args, ChainType::REGTEST), std::runtime_error, HasReason{reason + " (" + arg + ")"});
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
