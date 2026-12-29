@@ -214,6 +214,30 @@ BOOST_AUTO_TEST_CASE(hybrid_secp256k1_vectors)
     BOOST_CHECK_GE(valid, 4U);
 }
 
+BOOST_AUTO_TEST_CASE(ecc_key_sizes)
+{
+    // In the ECC leaf version the size of a public key is its type: 66 and 98 bytes are
+    // known, and every other size, 65 and 67 included, is an unknown public key type.
+    const BaseSignatureChecker checker;
+    const script_verify_flags flags{CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR};
+    for (size_t size = 1; size <= MAX_SCRIPT_ELEMENT_SIZE; ++size) {
+        const bool known{size == P2MR_ECC_KEY_SIZE || size == P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE};
+        const CScript script{CScript{} << std::vector<unsigned char>(size, 0x02) << OP_CHECKSIG};
+        ScriptExecutionData execdata;
+        execdata.m_validation_weight_left_init = true;
+        execdata.m_validation_weight_left = VALIDATION_WEIGHT_PER_SIGOP_PASSED;
+        ScriptError err;
+        // A non-empty signature goes to the checker, which fails it, under a known key only.
+        std::vector<std::vector<unsigned char>> stack{{0x01}};
+        BOOST_CHECK_MESSAGE(EvalScript(stack, script, flags, checker, SigVersion::P2MR_ECC, execdata, &err) != known, "key size " << size);
+        // The standardness rules discourage an unknown key, even with an empty signature.
+        stack = {std::vector<unsigned char>{}};
+        const bool ok{EvalScript(stack, script, flags | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE, checker, SigVersion::P2MR_ECC, execdata, &err)};
+        BOOST_CHECK_MESSAGE(ok == known, "key size " << size);
+        BOOST_CHECK_MESSAGE(known || err == SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE, "key size " << size);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(p521_signature_cache_entry)
 {
     // A P-521 signature in a hybrid signature signs more than the signature message, so
