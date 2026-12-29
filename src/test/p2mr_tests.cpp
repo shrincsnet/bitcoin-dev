@@ -308,4 +308,58 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
 }
 
+// SIGHASH_SINGLE for an input with no output of the same index has no signature message: the
+// spend fails before any signature is checked, for every type of key, and no output is hashed in
+// place of the missing one.
+BOOST_AUTO_TEST_CASE(sighash_single_without_output)
+{
+    struct KeyType {
+        uint8_t leaf_version;
+        std::vector<unsigned char> pubkey;
+        size_t sig_size; // Without the hash type.
+        ScriptError sig_error; // The error of the zero signature, where there is a signature message.
+    };
+    const auto pqc_key{[](uint8_t type, size_t size) {
+        std::vector<unsigned char> key(size, 0);
+        key[0] = type;
+        return key;
+    }};
+    const size_t secp256k1_sig_size{64};
+    const std::vector<KeyType> key_types{
+        {P2MR_LEAF_ECC, std::vector<unsigned char>(P2MR_ECC_KEY_SIZE, 0), p521::SIGNATURE_SIZE, SCRIPT_ERR_P521_SIG},
+        {P2MR_LEAF_ECC, std::vector<unsigned char>(P2MR_ECC_KEY_HYBRID_SECP256K1_SIZE, 0), secp256k1_sig_size + p521::SIGNATURE_SIZE, SCRIPT_ERR_P2MR_SECP256K1_SIG},
+        {P2MR_LEAF_PQC, pqc_key(P2MR_PQC_KEY_SHRINCS, P2MR_PQC_KEY_SHRINCS_SIZE), shrincs::STATELESS_SIGNATURE_SIZE, SCRIPT_ERR_SHRINCS_SIG},
+        {P2MR_LEAF_PQC, pqc_key(P2MR_PQC_KEY_HYBRID, P2MR_PQC_KEY_HYBRID_SIZE), p521::SIGNATURE_SIZE + shrincs::STATELESS_SIGNATURE_SIZE, SCRIPT_ERR_P521_SIG},
+        {P2MR_LEAF_PQC, pqc_key(P2MR_PQC_KEY_HYBRID_SECP256K1, P2MR_PQC_KEY_HYBRID_SECP256K1_SIZE), secp256k1_sig_size + p521::SIGNATURE_SIZE + shrincs::STATELESS_SIGNATURE_SIZE, SCRIPT_ERR_P2MR_SECP256K1_SIG},
+    };
+    const std::vector<unsigned char> sibling(32, 0x11);
+    for (const KeyType& key_type : key_types) {
+        const CScript leaf_script{CScript{} << key_type.pubkey << OP_CHECKSIG};
+        std::vector<unsigned char> control{static_cast<unsigned char>(key_type.leaf_version | 1)};
+        control.insert(control.end(), sibling.begin(), sibling.end());
+        const uint256 merkle_root{ComputeP2MRMerkleRoot(control, ComputeTapleafHash(key_type.leaf_version, leaf_script))};
+        const CTxOut prevout{1000, CScript{} << OP_2 << ToByteVector(merkle_root)};
+        for (const uint8_t hash_type : {uint8_t{SIGHASH_SINGLE}, uint8_t{SIGHASH_SINGLE | SIGHASH_ANYONECANPAY}}) {
+            std::vector<unsigned char> sig(key_type.sig_size, 0);
+            sig.push_back(hash_type);
+            // Two inputs and one output: the second input has no output of its index.
+            CMutableTransaction mtx;
+            mtx.vin.resize(2);
+            mtx.vout.resize(1);
+            for (CTxIn& txin : mtx.vin) {
+                txin.scriptWitness.stack = {sig, {leaf_script.begin(), leaf_script.end()}, control};
+            }
+            const CTransaction tx{mtx};
+            PrecomputedTransactionData txdata;
+            txdata.Init(tx, std::vector<CTxOut>{prevout, prevout});
+            for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+                ScriptError serror;
+                BOOST_CHECK(!VerifyScript(tx.vin[i].scriptSig, prevout.scriptPubKey, &tx.vin[i].scriptWitness, CONSENSUS_FLAGS | SCRIPT_VERIFY_P2MR, TransactionSignatureChecker{&tx, i, prevout.nValue, txdata, MissingDataBehavior::ASSERT_FAIL}, &serror));
+                // The first input has an output, so its signature is checked, and fails.
+                BOOST_CHECK_EQUAL(serror, (i == 0 ? key_type.sig_error : SCRIPT_ERR_SCHNORR_SIG_HASHTYPE));
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()
