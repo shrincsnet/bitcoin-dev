@@ -497,6 +497,19 @@ class P2MRTest(BitcoinTestFramework):
         self.mine([tx])
         assert_equal(node.getrawmempool(), [])
 
+    def test_activation_boundary(self):
+        node = self.nodes[0]
+        self.log.info("A spend that breaks the P2MR rules is valid in the block before the activation height, not at it")
+        funded = self.fund([self.tree.scriptPubKey] * 2)
+        self.confirm()
+        leaf = self.tree.leaves["pqc_shrincs"]
+        before, at = [self.spend(outpoint, spent, leaf, Case("garbage", "pqc_shrincs", lambda s: [bytes(600)])) for outpoint, spent in funded]
+        self.generate(node, ACTIVATION_HEIGHT - 2 - node.getblockcount(), sync_fun=self.sync_blocks)
+        self.mine([before])
+        assert_equal(node.getblockcount(), ACTIVATION_HEIGHT - 1)
+        assert "P2MR" not in node.getdeploymentinfo()["script_flags"]
+        assert_raises_rpc_error(-25, ERR_HASHTYPE, node.generateblock, ANYONE, [at.serialize().hex()], called_by_framework=True)
+
     def test_cases(self):
         node = self.nodes[0]
         cases = self.make_cases()
@@ -663,6 +676,7 @@ class P2MRTest(BitcoinTestFramework):
         self.generate(node, 100, sync_fun=self.sync_blocks)
 
         self.test_before_activation()
+        self.test_activation_boundary()
 
         self.log.info("Activate P2MR")
         self.generate(node, ACTIVATION_HEIGHT - 1 - node.getblockcount(), sync_fun=self.sync_blocks)
