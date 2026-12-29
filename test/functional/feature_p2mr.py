@@ -632,6 +632,16 @@ class P2MRTest(BitcoinTestFramework):
         assert_equal(node.getp2mrtripwireinfo()["tripped"], False)
         assert_equal(node.gettxoutsetinfo()["txouts"], utxos_before)
         assert_equal(node.testmempoolaccept([later.serialize().hex()])[0]["allowed"], True)
+        self.log.info("A Tripwire output funded and spent in the same block trips it")
+        # The spent output is in no UTXO set before the block, only in its own coins view.
+        parent = self.wallet.create_self_transfer(fee_rate=0)["tx"]
+        parent.vout[0].nValue -= AMOUNT + FEE
+        parent.vout.append(CTxOut(AMOUNT, script))
+        child = self.spend(COutPoint(parent.txid_int, 1), parent.vout[1], leaf, tripwire_case)
+        same_block_hash = self.generateblock(node, ANYONE, [parent.serialize().hex(), child.serialize().hex()], sync_fun=self.no_op)["hash"]
+        assert_equal(node.getp2mrtripwireinfo()["tripped"], True)
+        assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
+        node.invalidateblock(same_block_hash)
         node.reconsiderblock(trip_hash)
         assert_equal(node.getbestblockhash(), tip)
         assert_equal(node.getp2mrtripwireinfo()["height"], trip_height)
