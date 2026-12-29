@@ -10,7 +10,9 @@ WARNING: This code is slow, uses bad randomness, does not properly protect
 keys, and is trivially vulnerable to side channel attacks. Do not use for
 anything but tests."""
 import hashlib
+import json
 import unittest
+from pathlib import Path
 
 # Curve parameters, from SEC 2 section 2.6.1.
 P = 2**521 - 1
@@ -154,3 +156,12 @@ class TestFrameworkP521(unittest.TestCase):
                 bad = bytearray(sig)
                 bad[pos] ^= 1
                 self.assertFalse(verify_schnorr(pubkey, bytes(bad), msg))
+
+    def test_vectors(self):
+        # The vectors that src/test/p521_tests.cpp checks against p521::VerifySchnorr.
+        with (Path(__file__).parents[4] / "src/test/data/p521_schnorr_vectors.json").open() as vectors_file:
+            vectors = json.load(vectors_file)
+        for vec in vectors:
+            pubkey, sig, msg = (bytes.fromhex(vec[k]) for k in ("pubkey", "sig", "msg"))
+            self.assertEqual(verify_schnorr(pubkey, sig, msg), vec["valid"], vec["comment"])
+        self.assertGreaterEqual(sum(vec["valid"] for vec in vectors), 30)
