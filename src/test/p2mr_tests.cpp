@@ -306,6 +306,13 @@ BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
     stack = {{P2MR_LEAF_ECC | 1}};
     BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
+    // Neither a P2WPKH spend, a Taproot script path spend nor an undefined leaf version.
+    stack = {{}, std::vector<unsigned char>(33, 0x02)};
+    BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
+    stack = {{}, std::vector<unsigned char>(33, TAPROOT_LEAF_TAPSCRIPT)};
+    BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
+    stack = {{}, {0xc6}};
+    BOOST_CHECK(!MaySpendP2MREccLeaf(CTransaction{mtx}));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
