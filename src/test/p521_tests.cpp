@@ -37,6 +37,13 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
             bad[pos] ^= 1 << (pos % 8);
             BOOST_CHECK_MESSAGE(!p521::VerifySchnorr(msg, bad, pubkey), vec["comment"].get_str() << ", signature byte " << pos);
         }
+        // Bits 521 and up of s do not change the scalar used in the curve
+        // equation, so only the s < n check rejects them.
+        for (unsigned bit = 1; bit < 8; ++bit) {
+            auto high_s{sig};
+            high_s[p521::ELEMENT_SIZE] |= 1 << bit;
+            BOOST_CHECK_MESSAGE(!p521::VerifySchnorr(msg, high_s, pubkey), vec["comment"].get_str() << ", s bit " << 520 + bit);
+        }
         auto other_msg{msg};
         other_msg.push_back(0);
         BOOST_CHECK(!p521::VerifySchnorr(other_msg, sig, pubkey));
