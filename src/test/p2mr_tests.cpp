@@ -3,11 +3,13 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <addresstype.h>
+#include <chain.h>
 #include <chainparams.h>
 #include <core_io.h>
 #include <crypto/p521.h>
 #include <crypto/sha512.h>
 #include <crypto/shrincs.h>
+#include <kernel/notifications_interface.h>
 #include <key_io.h>
 #include <policy/policy.h>
 #include <primitives/transaction.h>
@@ -22,9 +24,11 @@
 #include <test/data/p2mr_script_vectors.json.h>
 #include <test/util/json.h>
 #include <test/util/setup_common.h>
+#include <uint256.h>
 #include <univalue.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -284,6 +288,35 @@ BOOST_AUTO_TEST_CASE(tripwire)
     // The marker of a tripped Tripwire is an outpoint of no transaction.
     BOOST_CHECK_EQUAL(GetP2MRTripwireMarker().n, 0U);
     BOOST_CHECK(!GetP2MRTripwireMarker().hash.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(block_script_flags_exceptions)
+{
+    // P2MR activates on mainnet at the height of its BIP16 exception block.
+    const auto params{CChainParams::Main({.dep_opts = {.activation_heights = {{Consensus::DEPLOYMENT_P2MR, 170060}}}})};
+    kernel::Notifications notifications{};
+    const ChainstateManager chainman{
+        *Assert(m_node.shutdown_signal),
+        {.chainparams = *params, .datadir = m_args.GetDataDirNet(), .notifications = notifications, .script_execution_cache_bytes = 0, .signature_cache_bytes = 0},
+        {.chainparams = *params, .blocks_dir = m_args.GetBlocksDirPath(), .notifications = notifications,
+         .block_tree_db_params = DBParams{.path = m_args.GetDataDirNet() / "blocks" / "index", .cache_bytes = 0, .memory_only = true}}};
+    const auto flags{[&](int height, const uint256& hash) {
+        CBlockIndex index;
+        index.nHeight = height;
+        index.phashBlock = &hash;
+        return GetBlockScriptFlags(index, chainman);
+    }};
+    const uint256 bip16_exception{"00000000000002dc756eebf4f49723ed8d30cc28a5f108eb94b1ba88ac4f9c22"};
+    const uint256 taproot_exception{"0000000000000000000f14c35b2d841e986ab5441de8c585d5ffe55ea1e395ad"};
+    const script_verify_flags base{SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_TAPROOT};
+    BOOST_CHECK(flags(170059, uint256::ONE) == base);
+    BOOST_CHECK(flags(170060, uint256::ONE) == (base | SCRIPT_VERIFY_P2MR));
+    // An exception replaces the base flags, and P2MR is then added by height alone:
+    // it is set from activation on, even without WITNESS, and not before.
+    BOOST_CHECK(flags(170059, bip16_exception) == SCRIPT_VERIFY_NONE);
+    BOOST_CHECK(flags(170060, bip16_exception) == SCRIPT_VERIFY_P2MR);
+    BOOST_CHECK(flags(692261, taproot_exception) == (SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_DERSIG | SCRIPT_VERIFY_CHECKLOCKTIMEVERIFY |
+                                                     SCRIPT_VERIFY_CHECKSEQUENCEVERIFY | SCRIPT_VERIFY_NULLDUMMY | SCRIPT_VERIFY_P2MR));
 }
 
 BOOST_AUTO_TEST_CASE(may_spend_ecc_leaf)
