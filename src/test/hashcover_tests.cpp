@@ -294,6 +294,12 @@ BOOST_AUTO_TEST_CASE(p2mr_tapscript_leaves)
     BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, depth0, on | discourage), SCRIPT_ERR_OK);
     // The lowest bit of the control byte must still be set.
     BOOST_CHECK_EQUAL(SpendP2MR(passes, TAPROOT_LEAF_TAPSCRIPT, {}, sibling, on, /*control_byte_xor=*/1), SCRIPT_ERR_P2MR_CONTROL_BIT);
+    // So must it in a tree of one leaf, under every flag set: the bit is checked before the tree is found to be reserved.
+    for (const uint8_t version : {P2MR_LEAF_PQC, P2MR_LEAF_ECC, TAPROOT_LEAF_TAPSCRIPT}) {
+        for (const script_verify_flags flags : {base, base | discourage, on, on | discourage}) {
+            BOOST_CHECK_EQUAL(SpendP2MR(passes, version, {}, depth0, flags, /*control_byte_xor=*/1), SCRIPT_ERR_P2MR_CONTROL_BIT);
+        }
+    }
     // Tapscript's element rules in 0xc0; the PQC leaf version keeps its 6000-byte elements, which it may copy.
     const std::vector<unsigned char> large(600, 0x07);
     BOOST_CHECK_EQUAL(SpendP2MR(CScript{} << OP_DROP << OP_TRUE, TAPROOT_LEAF_TAPSCRIPT, {large}, sibling, on), SCRIPT_ERR_PUSH_SIZE);
