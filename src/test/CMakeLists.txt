@@ -148,6 +148,7 @@ add_executable(test_bitcoin
   validation_tests.cpp
   validationinterface_tests.cpp
   versionbits_tests.cpp
+  wayscript_tests.cpp
 )
 
 include(TargetDataSources)
@@ -166,6 +167,7 @@ target_json_data_sources(test_bitcoin
   data/siphash.json
   data/tx_invalid.json
   data/tx_valid.json
+  data/waystone_p521_vectors.json
 )
 target_raw_data_sources(test_bitcoin NAMESPACE test::data
   data/asmap.raw

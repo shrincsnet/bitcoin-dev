@@ -32,6 +32,7 @@ enum class TxoutType {
     WITNESS_V0_KEYHASH,
     WITNESS_V1_TAPROOT,
     WITNESS_V2_P2MR, //!< Pay-to-Merkle-Root, see BIP 360
+    WITNESS_V3_WAYSTONE, //!< Waystone's Pay-to-Merkle-Root, in witness v3 instead of v2
     WITNESS_UNKNOWN, //!< Only for Witness versions not already defined above
 };
 

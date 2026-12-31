@@ -12,6 +12,7 @@
 #include <prevector.h>
 #include <pubkey.h>
 #include <script/p521.h>
+#include <script/wayscript.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <span.h>
@@ -423,6 +424,33 @@ static bool EvalChecksigTapscript(const valtype& sig, const valtype& pubkey, Scr
     return true;
 }
 
+//! The largest signature of a defined Wayscript key type fits in a stack element.
+static_assert(wayscript::MAX_SIGNATURE_SIZE <= MAX_WAYSCRIPT_ELEMENT_SIZE);
+
+/** As EvalChecksigTapscript, by the rules of BIP-Wayscript: the first byte of a public key, not its
+ *  size, is its type. */
+static bool EvalChecksigWayscript(const valtype& sig, const valtype& pubkey, ScriptExecutionData& execdata, script_verify_flags flags, const BaseSignatureChecker& checker, ScriptError* serror, bool& success)
+{
+    if (pubkey.empty()) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_EMPTY_PUBKEY);
+    const uint8_t key_type{pubkey[0]};
+    success = !sig.empty();
+    if (success) {
+        assert(execdata.m_validation_weight_left_init);
+        execdata.m_validation_weight_left -= wayscript::SignatureCost(key_type, sig.size());
+        if (execdata.m_validation_weight_left < 0) return set_error(serror, SCRIPT_ERR_TAPSCRIPT_VALIDATION_WEIGHT);
+    }
+    if (wayscript::IsDefinedKeyType(key_type)) {
+        if (success) {
+            if (pubkey.size() - 1 != wayscript::KeyDataSize(key_type)) return set_error(serror, SCRIPT_ERR_WAYSCRIPT_PUBKEY_SIZE);
+            if (!checker.CheckWayscriptSignature(sig, pubkey, execdata, serror)) return false; // serror is set
+        }
+    } else if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PUBKEYTYPE) {
+        // Any non-empty signature is valid for an unknown key type.
+        return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_PUBKEYTYPE);
+    }
+    return true;
+}
+
 /** Helper for OP_CHECKSIG, OP_CHECKSIGVERIFY, and (in Tapscript) OP_CHECKSIGADD.
  *
  * A return value of false means the script fails entirely. When true is returned, the
@@ -437,6 +465,8 @@ static bool EvalChecksig(const valtype& sig, const valtype& pubkey, CScript::con
     case SigVersion::TAPSCRIPT:
     case SigVersion::TAPSCRIPT_C2:
         return EvalChecksigTapscript(sig, pubkey, execdata, flags, checker, sigversion, serror, success);
+    case SigVersion::WAYSCRIPT:
+        return EvalChecksigWayscript(sig, pubkey, execdata, flags, checker, serror, success);
     case SigVersion::TAPROOT:
         // Key path spending in Taproot has no script, so this is unreachable.
         break;
@@ -528,6 +558,77 @@ static_assert(std::is_nothrow_move_constructible_v<SharedStackItem>);
 
 } // namespace
 
+/** Whether an opcode would read or copy one of the elements over MAX_SCRIPT_ELEMENT_SIZE that a
+ *  Wayscript leaf may have on its stack ("Large elements" in BIP-Wayscript).
+ *
+ * Such elements may only be moved, dropped, measured by OP_SIZE, or used by a signature opcode. The
+ * element that OP_PICK copies is not checked here, as it depends on the operand. An opcode with too
+ * few elements on the stack fails by itself, whatever this returns. */
+template <typename Item>
+static bool TouchesLargeElement(const std::vector<Item>& stack, opcodetype opcode)
+{
+    // Whether any of the elements at depths first to last is large. The top element is at depth 1.
+    const auto large{[&](size_t first, size_t last) {
+        for (size_t depth{first}; depth <= last && depth <= stack.size(); ++depth) {
+            if (stack[stack.size() - depth].size() > MAX_SCRIPT_ELEMENT_SIZE) return true;
+        }
+        return false;
+    }};
+
+    switch (opcode) {
+    case OP_IF:
+    case OP_NOTIF:
+    case OP_VERIFY:
+    case OP_IFDUP:
+    case OP_DUP:
+    case OP_TUCK:
+    case OP_PICK:
+    case OP_ROLL:
+    case OP_CHECKLOCKTIMEVERIFY:
+    case OP_CHECKSEQUENCEVERIFY:
+    case OP_1ADD:
+    case OP_1SUB:
+    case OP_NEGATE:
+    case OP_ABS:
+    case OP_NOT:
+    case OP_0NOTEQUAL:
+    case OP_RIPEMD160:
+    case OP_SHA1:
+    case OP_SHA256:
+    case OP_HASH160:
+    case OP_HASH256:
+        return large(1, 1);
+    case OP_OVER:
+        return large(2, 2);
+    case OP_2OVER:
+        return large(3, 4);
+    case OP_2DUP:
+    case OP_EQUAL:
+    case OP_EQUALVERIFY:
+    case OP_ADD:
+    case OP_SUB:
+    case OP_BOOLAND:
+    case OP_BOOLOR:
+    case OP_NUMEQUAL:
+    case OP_NUMEQUALVERIFY:
+    case OP_NUMNOTEQUAL:
+    case OP_LESSTHAN:
+    case OP_GREATERTHAN:
+    case OP_LESSTHANOREQUAL:
+    case OP_GREATERTHANOREQUAL:
+    case OP_MIN:
+    case OP_MAX:
+        return large(1, 2);
+    case OP_3DUP:
+    case OP_WITHIN:
+        return large(1, 3);
+    default:
+        // Moves, drops, OP_SIZE, the signature opcodes (OP_CHECKSIGADD's counter has its own limit of
+        // 4 bytes), opcodes without operands, and opcodes that always fail.
+        return false;
+    }
+}
+
 /** EvalScript, for a stack of valtype or of SharedStackItem. The results are the same. */
 template <typename Item>
 static bool EvalScriptImpl(std::vector<Item>& stack, const CScript& script, script_verify_flags flags, const BaseSignatureChecker& checker, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror)
@@ -571,7 +672,7 @@ static bool EvalScriptImpl(std::vector<Item>& stack, const CScript& script, scri
             //
             if (!script.GetOp(pc, opcode, vchPushValue))
                 return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-            if (vchPushValue.size() > MaxScriptElementSize(sigversion))
+            if (vchPushValue.size() > MaxScriptPushSize(sigversion))
                 return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
 
             if (sigversion == SigVersion::BASE || sigversion == SigVersion::WITNESS_V0) {
@@ -601,6 +702,10 @@ static bool EvalScriptImpl(std::vector<Item>& stack, const CScript& script, scri
             // With SCRIPT_VERIFY_CONST_SCRIPTCODE, OP_CODESEPARATOR in non-segwit script is rejected even in an unexecuted branch
             if (opcode == OP_CODESEPARATOR && sigversion == SigVersion::BASE && (flags & SCRIPT_VERIFY_CONST_SCRIPTCODE))
                 return set_error(serror, SCRIPT_ERR_OP_CODESEPARATOR);
+
+            if (sigversion == SigVersion::WAYSCRIPT && fExec && TouchesLargeElement(stack, opcode)) {
+                return set_error(serror, SCRIPT_ERR_WAYSCRIPT_LARGE_ELEMENT);
+            }
 
             if (fExec && 0 <= opcode && opcode <= OP_PUSHDATA4) {
                 if (fRequireMinimal && !CheckMinimalPush(vchPushValue, opcode)) {
@@ -955,6 +1060,8 @@ static bool EvalScriptImpl(std::vector<Item>& stack, const CScript& script, scri
                     if (n < 0 || n >= (int)stack.size())
                         return set_error(serror, SCRIPT_ERR_INVALID_STACK_OPERATION);
                     Item vch = stacktop(-n-1);
+                    if (sigversion == SigVersion::WAYSCRIPT && opcode == OP_PICK && vch.size() > MAX_SCRIPT_ELEMENT_SIZE)
+                        return set_error(serror, SCRIPT_ERR_WAYSCRIPT_LARGE_ELEMENT);
                     if (opcode == OP_ROLL)
                         stack.erase(stack.end()-n-1);
                     stack.push_back(vch);
@@ -1513,6 +1620,30 @@ uint256 GetSpentScriptsSHA256(const std::vector<CTxOut>& outputs_spent)
     return ss.GetSHA256();
 }
 
+/** Whether a scriptPubKey is that of a Waystone output. */
+bool IsWaystone(const CScript& script_pubkey)
+{
+    return script_pubkey.size() == 2 + WITNESS_V3_WAYSTONE_SIZE && script_pubkey[0] == OP_3 && script_pubkey[1] == WITNESS_V3_WAYSTONE_SIZE;
+}
+
+/** Compute the (single) SHA256 of the concatenation of the annexes of all inputs of a tx, each with its
+ *  size. Inputs without annex, and all that do not spend a Waystone output, count as an empty one.
+ *  The leaf version does not matter. */
+template <class T>
+uint256 GetWaystoneAnnexesSHA256(const T& txTo, const std::vector<CTxOut>& outputs_spent)
+{
+    HashWriter ss{};
+    for (size_t i{0}; i < txTo.vin.size(); ++i) {
+        std::span<const unsigned char> annex{};
+        const CScriptWitness& witness{txTo.vin[i].scriptWitness};
+        if (IsWaystone(outputs_spent[i].scriptPubKey) && witness.size() >= 2) {
+            const auto last{witness.back()};
+            if (!last.empty() && last[0] == ANNEX_TAG) annex = last;
+        }
+        ss << CompactSizeWriter(annex.size()) << annex;
+    }
+    return ss.GetSHA256();
+}
 
 } // namespace
 
@@ -1532,12 +1663,13 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
     bool uses_bip341_taproot = force;
     for (size_t inpos = 0; inpos < txTo.vin.size() && !(uses_bip143_segwit && uses_bip341_taproot); ++inpos) {
         if (!txTo.vin[inpos].scriptWitness.empty()) {
-            // Taproot and P2MR programs are both 32 bytes, so one size check covers both.
-            static_assert(WITNESS_V1_TAPROOT_SIZE == WITNESS_V2_P2MR_SIZE);
+            // Taproot, P2MR and Waystone programs are all 32 bytes, so one size check covers them.
+            static_assert(WITNESS_V1_TAPROOT_SIZE == WITNESS_V2_P2MR_SIZE && WITNESS_V1_TAPROOT_SIZE == WITNESS_V3_WAYSTONE_SIZE);
             if (m_spent_outputs_ready && m_spent_outputs[inpos].scriptPubKey.size() == 2 + WITNESS_V1_TAPROOT_SIZE &&
-                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2)) {
+                (m_spent_outputs[inpos].scriptPubKey[0] == OP_1 || m_spent_outputs[inpos].scriptPubKey[0] == OP_2 || m_spent_outputs[inpos].scriptPubKey[0] == OP_3)) {
                 // Treat every witness-bearing spend with 34-byte scriptPubKey that starts with OP_1 as a Taproot
-                // spend, and with OP_2 as a P2MR spend, which uses the same signature message (see BIP 360).
+                // spend, with OP_2 as a P2MR spend, which uses the same signature message (see BIP 360), and
+                // with OP_3 as a Waystone spend, whose message has the same hashes and one more.
                 // This only works if spent_outputs was provided as well, but if it wasn't, actual validation
                 // will fail anyway. Note that this branch may trigger for scriptPubKeys that aren't actually segwit
                 // but in that case validation will fail as SCRIPT_ERR_WITNESS_UNEXPECTED anyway.
@@ -1568,6 +1700,10 @@ void PrecomputedTransactionData::Init(const T& txTo, std::vector<CTxOut>&& spent
         m_spent_amounts_single_hash = GetSpentAmountsSHA256(m_spent_outputs);
         m_spent_scripts_single_hash = GetSpentScriptsSHA256(m_spent_outputs);
         m_bip341_taproot_ready = true;
+        if (std::ranges::any_of(m_spent_outputs, [](const CTxOut& out) { return IsWaystone(out.scriptPubKey); })) {
+            m_waystone_annexes_single_hash = GetWaystoneAnnexesSHA256(txTo, m_spent_outputs);
+            m_waystone_ready = true;
+        }
     }
 }
 
@@ -1586,6 +1722,7 @@ template PrecomputedTransactionData::PrecomputedTransactionData(const CMutableTr
 const HashWriter HASHER_TAPSIGHASH{TaggedHash("TapSighash")};
 const HashWriter HASHER_TAPLEAF{TaggedHash("TapLeaf")};
 const HashWriter HASHER_TAPBRANCH{TaggedHash("TapBranch")};
+static const HashWriter HASHER_TAPLEAFPATH{TaggedHash("TapLeafPath")};
 
 static bool HandleMissingData(MissingDataBehavior mdb)
 {
@@ -1690,6 +1827,78 @@ bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, cons
 // explicit instantiation
 template bool SignatureHashSchnorr<CTransaction>(uint256&, ScriptExecutionData&, const CTransaction&, uint32_t, uint8_t, SigVersion, const PrecomputedTransactionData&, MissingDataBehavior, uint8_t);
 template bool SignatureHashSchnorr<CMutableTransaction>(uint256&, ScriptExecutionData&, const CMutableTransaction&, uint32_t, uint8_t, SigVersion, const PrecomputedTransactionData&, MissingDataBehavior, uint8_t);
+
+template<typename T>
+bool SignatureHashWayscript(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, std::span<const unsigned char> pubkey, const PrecomputedTransactionData& cache, MissingDataBehavior mdb)
+{
+    assert(in_pos < tx_to.vin.size());
+    if (!(cache.m_waystone_ready && cache.m_bip341_taproot_ready && cache.m_spent_outputs_ready)) {
+        return HandleMissingData(mdb);
+    }
+
+    // There is no SIGHASH_DEFAULT.
+    if (!((hash_type >= 0x01 && hash_type <= 0x03) || (hash_type >= 0x81 && hash_type <= 0x83))) return false;
+    const uint8_t output_type = hash_type & SIGHASH_OUTPUT_MASK;
+    const bool anyone_can_pay{(hash_type & SIGHASH_INPUT_MASK) == SIGHASH_ANYONECANPAY};
+
+    HashWriter ss{HASHER_TAPSIGHASH};
+    static constexpr uint8_t EPOCH = 1;
+    ss << EPOCH;
+    ss << hash_type;
+
+    // Transaction level data
+    ss << tx_to.version;
+    ss << tx_to.nLockTime;
+    if (!anyone_can_pay) {
+        ss << cache.m_prevouts_single_hash;
+        ss << cache.m_spent_amounts_single_hash;
+        ss << cache.m_spent_scripts_single_hash;
+        ss << cache.m_sequences_single_hash;
+        ss << cache.m_waystone_annexes_single_hash;
+    }
+    if (output_type == SIGHASH_ALL) {
+        ss << cache.m_outputs_single_hash;
+    }
+
+    // Data about the input/prevout being spent
+    assert(execdata.m_annex_init);
+    const uint8_t spend_type = 2 + (execdata.m_annex_present ? 1 : 0);
+    ss << spend_type;
+    if (anyone_can_pay) {
+        ss << tx_to.vin[in_pos].prevout;
+        ss << cache.m_spent_outputs[in_pos];
+        ss << tx_to.vin[in_pos].nSequence;
+        // Without SIGHASH_ANYONECANPAY, the hash of all annexes covers this one.
+        if (execdata.m_annex_present) ss << execdata.m_annex_hash;
+    } else {
+        ss << in_pos;
+    }
+
+    // Data about the output (if only one).
+    if (output_type == SIGHASH_SINGLE) {
+        if (in_pos >= tx_to.vout.size()) return false;
+        if (!execdata.m_output_hash) {
+            HashWriter sha_single_output{};
+            sha_single_output << tx_to.vout[in_pos];
+            execdata.m_output_hash = sha_single_output.GetSHA256();
+        }
+        ss << execdata.m_output_hash.value();
+    }
+
+    // Extension
+    assert(execdata.m_leaf_path_hash_init);
+    ss << execdata.m_leaf_path_hash;
+    ss << pubkey; // Without its size, which its first byte determines.
+    assert(execdata.m_codeseparator_pos_init);
+    ss << execdata.m_codeseparator_pos;
+
+    hash_out = ss.GetSHA256();
+    return true;
+}
+
+// explicit instantiation
+template bool SignatureHashWayscript<CTransaction>(uint256&, ScriptExecutionData&, const CTransaction&, uint32_t, uint8_t, std::span<const unsigned char>, const PrecomputedTransactionData&, MissingDataBehavior);
+template bool SignatureHashWayscript<CMutableTransaction>(uint256&, ScriptExecutionData&, const CMutableTransaction&, uint32_t, uint8_t, std::span<const unsigned char>, const PrecomputedTransactionData&, MissingDataBehavior);
 
 int SigHashCache::CacheIndex(int32_t hash_type) const noexcept
 {
@@ -1828,6 +2037,12 @@ bool GenericTransactionSignatureChecker<T>::VerifyShrincsSignature(std::span<con
 }
 
 template <class T>
+bool GenericTransactionSignatureChecker<T>::VerifyWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const
+{
+    return wayscript::VerifySignature(sig, pubkey, sighash);
+}
+
+template <class T>
 bool GenericTransactionSignatureChecker<T>::CheckECDSASignature(const std::vector<unsigned char>& vchSigIn, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
 {
     CPubKey pubkey(vchPubKey);
@@ -1924,6 +2139,24 @@ bool GenericTransactionSignatureChecker<T>::CheckShrincsSignature(std::span<cons
         return set_error(serror, SCRIPT_ERR_SHRINCS_SIG_HASHTYPE);
     }
     if (!VerifyShrincsSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_SHRINCS_SIG);
+    return true;
+}
+
+template <class T>
+bool GenericTransactionSignatureChecker<T>::CheckWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror) const
+{
+    // The caller enforces the key type and size, and skips empty signatures.
+    assert(!pubkey.empty() && wayscript::IsDefinedKeyType(pubkey[0]) && pubkey.size() - 1 == wayscript::KeyDataSize(pubkey[0]));
+    assert(!sig.empty());
+    // Every signature ends in a hash type.
+    const uint8_t hashtype{SpanPopBack(sig)};
+    if (!wayscript::IsValidSignatureSize(pubkey[0], sig)) return set_error(serror, SCRIPT_ERR_WAYSCRIPT_SIG_SIZE);
+    uint256 sighash;
+    if (!this->txdata) return HandleMissingData(m_mdb);
+    if (!SignatureHashWayscript(sighash, execdata, *txTo, nIn, hashtype, pubkey, *this->txdata, m_mdb)) {
+        return set_error(serror, SCRIPT_ERR_WAYSCRIPT_SIG_HASHTYPE);
+    }
+    if (!VerifyWayscriptSignature(sig, pubkey, sighash)) return set_error(serror, SCRIPT_ERR_WAYSCRIPT_SIG);
     return true;
 }
 
@@ -2054,13 +2287,13 @@ static bool ExecuteWitnessScript(std::vector<valtype> stack, const CScript& exec
     }
 
     // Disallow stack item size > MAX_SCRIPT_ELEMENT_SIZE in witness stack
-    // (MAX_TAPSCRIPT_C2_ELEMENT_SIZE in a leaf of version 0xc2)
+    // (MAX_TAPSCRIPT_C2_ELEMENT_SIZE in a leaf of version 0xc2, MAX_WAYSCRIPT_ELEMENT_SIZE in a Wayscript leaf)
     for (const valtype& elem : stack) {
-        if (elem.size() > MaxScriptElementSize(sigversion)) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
+        if (elem.size() > MaxInitialElementSize(sigversion)) return set_error(serror, SCRIPT_ERR_PUSH_SIZE);
     }
 
     // Run the script interpreter.
-    if (sigversion == SigVersion::TAPSCRIPT_C2) {
+    if (sigversion == SigVersion::TAPSCRIPT_C2 || sigversion == SigVersion::WAYSCRIPT) {
         std::vector<SharedStackItem> shared_stack{std::make_move_iterator(stack.begin()), std::make_move_iterator(stack.end())};
         return RunWitnessScript(std::move(shared_stack), exec_script, flags, sigversion, checker, execdata, serror);
     }
@@ -2249,6 +2482,43 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         execdata.m_tapleaf_hash_init = true;
         // Leaves run at every depth of the tree (BIP 360 0.13.0)
         return ExecuteTapleaf(std::move(stack), witness, control[0] & TAPROOT_LEAF_MASK, script, flags, checker, execdata, serror);
+    } else if (witversion == 3 && program.size() == WITNESS_V3_WAYSTONE_SIZE && !is_p2sh && (flags & SCRIPT_VERIFY_WAYSTONE)) {
+        // BIP-Waystone, in witness v3 instead of v2: the 32-byte program is the Merkle root of a script tree.
+        if (stack.size() == 0) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WITNESS_EMPTY);
+        if (stack.size() >= 2 && !stack.back().empty() && stack.back()[0] == ANNEX_TAG) {
+            // Drop annex (this is non-standard; see IsWitnessStandard)
+            const valtype annex = pop();
+            execdata.m_annex_hash = (HashWriter{} << annex).GetSHA256();
+            execdata.m_annex_present = true;
+        } else {
+            execdata.m_annex_present = false;
+        }
+        execdata.m_annex_init = true;
+        if (stack.size() < 2) return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        const valtype control = pop();
+        const valtype script = pop();
+        // The control block is as long as a P2MR one, but its first byte is a leaf version without parity bit.
+        if (control.size() < P2MR_CONTROL_BASE_SIZE || control.size() > P2MR_CONTROL_MAX_SIZE || ((control.size() - P2MR_CONTROL_BASE_SIZE) % TAPROOT_CONTROL_NODE_SIZE) != 0) {
+            return set_error(serror, SCRIPT_ERR_TAPROOT_WRONG_CONTROL_SIZE);
+        }
+        execdata.m_tapleaf_hash = ComputeTapleafHash(control[0], script);
+        if (!std::ranges::equal(ComputeP2MRMerkleRoot(control, execdata.m_tapleaf_hash), program)) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        execdata.m_tapleaf_hash_init = true;
+        if (control[0] != WAYSTONE_LEAF_WAYSCRIPT) {
+            // Every other leaf version is undefined, 0xc0 (BIP 342 tapscript) included.
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION) {
+                return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_TAPROOT_VERSION);
+            }
+            return set_success(serror);
+        }
+        execdata.m_leaf_path_hash = (HashWriter{HASHER_TAPLEAFPATH} << execdata.m_tapleaf_hash << std::span{control}.subspan(P2MR_CONTROL_BASE_SIZE)).GetSHA256();
+        execdata.m_leaf_path_hash_init = true;
+        // Unlike in BIP 342, nothing is added to the size of the witness.
+        execdata.m_validation_weight_left = ::GetSerializeSize(witness);
+        execdata.m_validation_weight_left_init = true;
+        return ExecuteWitnessScript(std::move(stack), CScript(script.begin(), script.end()), flags, SigVersion::WAYSCRIPT, checker, execdata, serror);
     } else if (!is_p2sh && CScript::IsPayToAnchor(witversion, program)) {
         return true;
     } else {
@@ -2455,6 +2725,7 @@ const std::map<std::string, script_verify_flag_name>& ScriptFlagNamesToEnum()
         FLAG_NAME(DISCOURAGE_UPGRADABLE_TAPROOT_VERSION),
         FLAG_NAME(P2MR),
         FLAG_NAME(TAPSCRIPT_C2),
+        FLAG_NAME(WAYSTONE),
     };
 #undef FLAG_NAME
     return g_names_to_enum;

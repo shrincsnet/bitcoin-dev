@@ -869,6 +869,9 @@ def spenders_taproot_active():
                 if not p2sh and witver == 2 and witlen == 32:
                     # P2MR (BIP 360), tested in feature_p2mr.py
                     continue
+                # Version 3 programs of 32 bytes are Waystone outputs, tested in feature_waystone.py.
+                if not p2sh and witver == 3 and witlen == 32:
+                    continue
                 if not p2sh and witver == 1 and witlen == 32:
                     add_spender(spenders, "applic/keypath", p2sh=p2sh, spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[1], **SIGHASH_BITFLIP, **ERR_SCHNORR_SIG)
                     add_spender(spenders, "applic/scriptpath", p2sh=p2sh, leaf="s0", spk_mutate_pre_p2sh=mutate, tap=tap, key=secs[0], **SINGLE_SIG, failure={"leaf": "dummy"}, **ERR_OP_RETURN)

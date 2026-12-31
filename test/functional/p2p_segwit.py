@@ -55,6 +55,7 @@ from test_framework.script import (
     OP_1,
     OP_2,
     OP_3,
+    OP_4,
     OP_16,
     OP_2DROP,
     OP_CHECKMULTISIG,
@@ -1348,8 +1349,8 @@ class SegWitTest(BitcoinTestFramework):
         assert_equal(len(self.nodes[1].getrawmempool()), 0)
         for version in list(range(OP_1, OP_16 + 1)) + [OP_0]:
             # First try to spend to a future version segwit script_pubkey.
-            if version in (OP_1, OP_2):
-                # Don't use 32-byte v1 or v2 witness (used by Taproot and P2MR; see BIP 341 and BIP 360)
+            if version in (OP_1, OP_2, OP_3):
+                # Don't use 32-byte v1, v2 or v3 witness (used by Taproot, P2MR and Waystone)
                 script_pubkey = CScript([CScriptOp(version), witness_hash + b'\x00'])
             else:
                 script_pubkey = CScript([CScriptOp(version), witness_hash])
@@ -1363,9 +1364,9 @@ class SegWitTest(BitcoinTestFramework):
         self.generate(self.nodes[0], 1)  # Mine all the transactions
         assert_equal(len(self.nodes[0].getrawmempool()), 0)
 
-        # Finally, verify that version 0 -> version 3 transactions
-        # are standard (32-byte version 2 programs are P2MR, see BIP 360)
-        script_pubkey = CScript([CScriptOp(OP_3), witness_hash])
+        # Finally, verify that version 0 -> version 4 transactions
+        # are standard (32-byte version 2 and 3 programs are P2MR and Waystone)
+        script_pubkey = CScript([CScriptOp(OP_4), witness_hash])
         tx2 = CTransaction()
         tx2.vin = [CTxIn(COutPoint(tx.txid_int, 0), b"")]
         tx2.vout = [CTxOut(tx.vout[0].nValue - 1000, script_pubkey)]

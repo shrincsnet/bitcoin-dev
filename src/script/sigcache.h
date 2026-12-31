@@ -39,12 +39,13 @@ static_assert(DEFAULT_VALIDATION_CACHE_BYTES == DEFAULT_SIGNATURE_CACHE_BYTES + 
 class SignatureCache
 {
 private:
-    //! Entries are SHA256(nonce || 'E', 'S', 'P' or 'H' || 31 zero bytes || signature hash || public key || signature),
-    //! for ECDSA, Schnorr, P-521 and SHRINCS signatures:
+    //! Entries are SHA256(nonce || 'E', 'S', 'P', 'H' or 'W' || 31 zero bytes || signature hash || public key || signature),
+    //! for ECDSA, Schnorr, P-521, SHRINCS and Wayscript signatures:
     CSHA256 m_salted_hasher_ecdsa;
     CSHA256 m_salted_hasher_schnorr;
     CSHA256 m_salted_hasher_p521;
     CSHA256 m_salted_hasher_shrincs;
+    CSHA256 m_salted_hasher_wayscript;
     typedef CuckooCache::cache<uint256, SignatureCacheHasher> map_type;
     map_type setValid;
     std::shared_mutex cs_sigcache;
@@ -60,6 +61,7 @@ public:
     void ComputeEntrySchnorr(uint256& entry, const uint256 &hash, std::span<const unsigned char> sig, const XOnlyPubKey& pubkey) const;
     void ComputeEntryP521(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
     void ComputeEntryShrincs(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
+    void ComputeEntryWayscript(uint256& entry, const uint256& hash, std::span<const unsigned char> sig, std::span<const unsigned char> pubkey) const;
 
     bool Get(const uint256& entry, bool erase);
 
@@ -79,6 +81,7 @@ public:
     bool VerifySchnorrSignature(std::span<const unsigned char> sig, const XOnlyPubKey& pubkey, const uint256& sighash) const override;
     bool VerifyP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const override;
     bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const override;
+    bool VerifyWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const override;
 };
 
 #endif // BITCOIN_SCRIPT_SIGCACHE_H

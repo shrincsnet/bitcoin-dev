@@ -31,6 +31,8 @@ std::string DeploymentName(Consensus::BuriedDeployment dep)
         return "segwit";
     case Consensus::DEPLOYMENT_HASHSTONE:
         return "hashstone";
+    case Consensus::DEPLOYMENT_WAYSTONE:
+        return "waystone";
     } // no default case, so the compiler can warn about missing cases
     return "";
 }
@@ -49,6 +51,8 @@ std::optional<Consensus::BuriedDeployment> GetBuriedDeployment(const std::string
         return Consensus::BuriedDeployment::DEPLOYMENT_CSV;
     } else if (name == "hashstone") {
         return Consensus::BuriedDeployment::DEPLOYMENT_HASHSTONE;
+    } else if (name == "waystone") {
+        return Consensus::BuriedDeployment::DEPLOYMENT_WAYSTONE;
     }
     return std::nullopt;
 }

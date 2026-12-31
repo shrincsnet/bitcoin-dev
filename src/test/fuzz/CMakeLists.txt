@@ -127,6 +127,7 @@ add_executable(fuzz
   strprintf.cpp
   system.cpp
   tapscript_c2.cpp
+  wayscript.cpp
   threadpool.cpp
   timeoffsets.cpp
   torcontrol.cpp

@@ -1137,6 +1137,7 @@ bool MemPoolAccept::PolicyScriptChecks(Workspace& ws)
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
     const ChainstateManager& chainman{m_active_chainstate.m_chainman};
     if (m_pool.m_opts.require_standard && !DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_HASHSTONE)) scriptVerifyFlags &= ~(SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_TAPSCRIPT_C2);
+    if (m_pool.m_opts.require_standard && !DeploymentActiveAfter(tip, chainman, Consensus::DEPLOYMENT_WAYSTONE)) scriptVerifyFlags &= ~SCRIPT_VERIFY_WAYSTONE;
 
     // Check input scripts and signatures.
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
@@ -2325,6 +2326,7 @@ script_verify_flags ChainstateManager::GetAllConsensusScriptFlags(const Consensu
     flags |= add_pending_flag<SCRIPT_VERIFY_NULLDUMMY>(params, Consensus::DEPLOYMENT_SEGWIT);
     flags |= add_pending_flag<SCRIPT_VERIFY_P2MR>(params, Consensus::DEPLOYMENT_HASHSTONE);
     flags |= add_pending_flag<SCRIPT_VERIFY_TAPSCRIPT_C2>(params, Consensus::DEPLOYMENT_HASHSTONE);
+    flags |= add_pending_flag<SCRIPT_VERIFY_WAYSTONE>(params, Consensus::DEPLOYMENT_WAYSTONE);
 
     return flags;
 }
@@ -2372,6 +2374,11 @@ script_verify_flags GetBlockScriptFlags(const CBlockIndex& block_index, const Ch
     // Pay-to-Merkle-Root (BIP 360) and script leaf version 0xc2 (bip-tapscript-c2): one deployment
     if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_HASHSTONE)) {
         flags |= SCRIPT_VERIFY_P2MR | SCRIPT_VERIFY_TAPSCRIPT_C2;
+    }
+
+    // Waystone in witness v3
+    if (DeploymentActiveAt(block_index, chainman, Consensus::DEPLOYMENT_WAYSTONE)) {
+        flags |= SCRIPT_VERIFY_WAYSTONE;
     }
 
     // Note: flags returned from this function must also be included in

@@ -94,6 +94,7 @@ public:
         case SigVersion::TAPROOT:
         case SigVersion::TAPSCRIPT:
         case SigVersion::TAPSCRIPT_C2:
+        case SigVersion::WAYSCRIPT:
             AssertUnreachable();
         }
     }

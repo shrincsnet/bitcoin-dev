@@ -17,6 +17,7 @@
 #include <script/interpreter.h>
 #include <script/script.h>
 #include <script/solver.h>
+#include <script/wayscript.h>
 #include <serialize.h>
 #include <tinyformat.h>
 
@@ -264,6 +265,7 @@ TxValidationState ValidateInputsStandardness(const CTransaction& tx, const CCoin
 }
 
 static_assert(MAX_STANDARD_TAPSCRIPT_C2_STACK_ITEM_SIZE == shrincs::SIGNATURE_SIZE_MAX + 1);
+static_assert(MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE == wayscript::MAX_SIGNATURE_SIZE);
 
 bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
 {
@@ -318,6 +320,22 @@ bool IsWitnessStandard(const CTransaction& tx, const CCoinsViewCache& mapInputs)
             for (const auto item : tx.vin[i].scriptWitness | std::views::take(sizeWitnessStack)) {
                 if (item.size() > MAX_STANDARD_P2WSH_STACK_ITEM_SIZE)
                     return false;
+            }
+        }
+
+        // Check policy limits for Waystone spends (non-P2SH-wrapped, version 3, witness program size 32):
+        // no annexes, and MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE in Wayscript leaves. The script checks
+        // refuse other leaf versions as non-standard, and all of these spends until waystone is active.
+        if (witnessversion == 3 && witnessprogram.size() == WITNESS_V3_WAYSTONE_SIZE && !p2sh) {
+            const auto& stack = tx.vin[i].scriptWitness;
+            if (stack.size() < 2) return false; // Invalid by consensus rules
+            const auto control_block = stack.back();
+            if (control_block.empty() || control_block[0] == ANNEX_TAG) return false;
+            if (control_block[0] == WAYSTONE_LEAF_WAYSCRIPT) {
+                // Ignore the script and control block.
+                for (const auto item : stack | std::views::take(stack.size() - 2)) {
+                    if (item.size() > MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE) return false;
+                }
             }
         }
 

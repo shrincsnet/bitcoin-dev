@@ -129,6 +129,18 @@ BOOST_AUTO_TEST_CASE(script_standard_Solver_success)
     BOOST_CHECK_EQUAL(solutions.size(), 1U);
     BOOST_CHECK(solutions[0] == ToByteVector(uint256::ONE));
 
+    // TxoutType::WITNESS_V3_WAYSTONE: the program is the Merkle root
+    s.clear();
+    s << OP_3 << ToByteVector(uint256::ONE);
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_V3_WAYSTONE);
+    BOOST_CHECK_EQUAL(solutions.size(), 1U);
+    BOOST_CHECK(solutions[0] == ToByteVector(uint256::ONE));
+
+    // TxoutType::WITNESS_UNKNOWN: a witness v3 program of another size
+    s.clear();
+    s << OP_3 << std::vector<unsigned char>(33, 1);
+    BOOST_CHECK_EQUAL(Solver(s, solutions), TxoutType::WITNESS_UNKNOWN);
+
     // TxoutType::WITNESS_UNKNOWN: a witness v2 program of another size
     s.clear();
     s << OP_2 << std::vector<unsigned char>(33, 1);

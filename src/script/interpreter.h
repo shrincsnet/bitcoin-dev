@@ -154,6 +154,10 @@ enum class script_verify_flag_name : uint8_t {
     // types in OP_CHECKSIG* and a 6000-byte limit on stack elements
     SCRIPT_VERIFY_TAPSCRIPT_C2,
 
+    // Waystone validation (BitcoinWaystone/bips), moved from witness v2 to v3: witness v3 outputs with
+    // a 32-byte program, and their script leaf version 0xc2 (Wayscript).
+    SCRIPT_VERIFY_WAYSTONE,
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER
@@ -180,6 +184,11 @@ struct PrecomputedTransactionData
     uint256 m_spent_scripts_single_hash;
     //! Whether the 5 fields above are initialized.
     bool m_bip341_taproot_ready = false;
+
+    //! Single-SHA256 of the annexes of all inputs that spend Waystone outputs (sha_annexes of BIP-Wayscript).
+    uint256 m_waystone_annexes_single_hash;
+    //! Whether the field above is initialized. Implies m_bip341_taproot_ready.
+    bool m_waystone_ready = false;
 
     // BIP143 precomputed data (double-SHA256).
     uint256 hashPrevouts, hashSequence, hashOutputs;
@@ -213,13 +222,17 @@ enum class SigVersion
     TAPROOT = 2,     //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, key path spending; see BIP 341
     TAPSCRIPT = 3,   //!< Witness v1 with 32-byte program, not BIP16 P2SH-wrapped, script path spending, leaf version 0xc0; see BIP 342
     TAPSCRIPT_C2 = 4, //!< As TAPSCRIPT, but leaf version 0xc2; see bip-tapscript-c2
+    WAYSCRIPT = 5,   //!< Witness v3 with 32-byte program, not BIP16 P2SH-wrapped, leaf version 0xc2; see BIP-Wayscript
 };
 
 /** Whether sigversion is that of a script leaf that runs under the rules of BIP 342. */
-constexpr bool IsTapscript(SigVersion sigversion) { return sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::TAPSCRIPT_C2; }
+constexpr bool IsTapscript(SigVersion sigversion) { return sigversion == SigVersion::TAPSCRIPT || sigversion == SigVersion::TAPSCRIPT_C2 || sigversion == SigVersion::WAYSCRIPT; }
 
-/** The largest stack element and push a script may have. */
-constexpr unsigned int MaxScriptElementSize(SigVersion sigversion) { return sigversion == SigVersion::TAPSCRIPT_C2 ? MAX_TAPSCRIPT_C2_ELEMENT_SIZE : MAX_SCRIPT_ELEMENT_SIZE; }
+/** The largest push a script may have. */
+constexpr unsigned int MaxScriptPushSize(SigVersion sigversion) { return sigversion == SigVersion::TAPSCRIPT_C2 ? MAX_TAPSCRIPT_C2_ELEMENT_SIZE : MAX_SCRIPT_ELEMENT_SIZE; }
+
+/** The largest element the initial stack of a script may have. */
+constexpr unsigned int MaxInitialElementSize(SigVersion sigversion) { return sigversion == SigVersion::WAYSCRIPT ? MAX_WAYSCRIPT_ELEMENT_SIZE : MaxScriptPushSize(sigversion); }
 
 struct ScriptExecutionData
 {
@@ -227,6 +240,11 @@ struct ScriptExecutionData
     bool m_tapleaf_hash_init = false;
     //! The tapleaf hash.
     uint256 m_tapleaf_hash;
+
+    //! Whether m_leaf_path_hash is initialized (Waystone only).
+    bool m_leaf_path_hash_init = false;
+    //! Hash of the tapleaf hash and the Merkle path (leaf_path_hash of BIP-Wayscript).
+    uint256 m_leaf_path_hash;
 
     //! Whether m_codeseparator_pos is initialized.
     bool m_codeseparator_pos_init = false;
@@ -254,6 +272,7 @@ inline constexpr size_t WITNESS_V0_SCRIPTHASH_SIZE = 32;
 inline constexpr size_t WITNESS_V0_KEYHASH_SIZE = 20;
 inline constexpr size_t WITNESS_V1_TAPROOT_SIZE = 32;
 inline constexpr size_t WITNESS_V2_P2MR_SIZE = 32;
+inline constexpr size_t WITNESS_V3_WAYSTONE_SIZE = 32;
 
 inline constexpr uint8_t TAPROOT_LEAF_MASK = 0xfe;
 inline constexpr uint8_t TAPROOT_LEAF_TAPSCRIPT = 0xc0;
@@ -266,6 +285,9 @@ inline constexpr size_t TAPROOT_CONTROL_MAX_SIZE = TAPROOT_CONTROL_BASE_SIZE + T
 //! A P2MR control block is a Taproot one without the internal key.
 inline constexpr size_t P2MR_CONTROL_BASE_SIZE = 1;
 inline constexpr size_t P2MR_CONTROL_MAX_SIZE = P2MR_CONTROL_BASE_SIZE + TAPROOT_CONTROL_NODE_SIZE * TAPROOT_CONTROL_MAX_NODE_COUNT;
+
+//! The first byte of a Waystone control block is a whole leaf version: there is no parity bit.
+inline constexpr uint8_t WAYSTONE_LEAF_WAYSCRIPT = 0xc2;
 
 extern const HashWriter HASHER_TAPSIGHASH; //!< Hasher with tag "TapSighash" pre-fed to it.
 extern const HashWriter HASHER_TAPLEAF;    //!< Hasher with tag "TapLeaf" pre-fed to it.
@@ -318,6 +340,12 @@ public:
         return false;
     }
 
+    /** Check a Wayscript signature, which is not empty; pubkey is a whole public key, of a defined key type. */
+    virtual bool CheckWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const
+    {
+        return false;
+    }
+
     virtual bool CheckLockTime(const CScriptNum& nLockTime) const
     {
          return false;
@@ -343,6 +371,10 @@ enum class MissingDataBehavior
 template<typename T>
 bool SignatureHashSchnorr(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, SigVersion sigversion, const PrecomputedTransactionData& cache, MissingDataBehavior mdb, uint8_t key_version = 0);
 
+/** The message that a Wayscript signature by pubkey (a whole public key, with its key type byte) signs. */
+template<typename T>
+bool SignatureHashWayscript(uint256& hash_out, ScriptExecutionData& execdata, const T& tx_to, uint32_t in_pos, uint8_t hash_type, std::span<const unsigned char> pubkey, const PrecomputedTransactionData& cache, MissingDataBehavior mdb);
+
 template <class T>
 class GenericTransactionSignatureChecker : public BaseSignatureChecker
 {
@@ -360,6 +392,8 @@ protected:
     virtual bool VerifyP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
     /** Verify a SHRINCS signature without hash type over sighash, with a 48-byte SHRINCS key. */
     virtual bool VerifyShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
+    /** Verify all components of a Wayscript signature without hash type, with a whole public key. */
+    virtual bool VerifyWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, const uint256& sighash) const;
 
 public:
     GenericTransactionSignatureChecker(const T* txToIn, unsigned int nInIn, const CAmount& amountIn, MissingDataBehavior mdb) : txTo(txToIn), m_mdb(mdb), nIn(nInIn), amount(amountIn), txdata(nullptr) {}
@@ -368,6 +402,7 @@ public:
     bool CheckSchnorrSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckP521Signature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
+    bool CheckWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
@@ -401,6 +436,11 @@ public:
     bool CheckShrincsSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, SigVersion sigversion, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
     {
         return m_checker.CheckShrincsSignature(sig, pubkey, sigversion, execdata, serror);
+    }
+
+    bool CheckWayscriptSignature(std::span<const unsigned char> sig, std::span<const unsigned char> pubkey, ScriptExecutionData& execdata, ScriptError* serror = nullptr) const override
+    {
+        return m_checker.CheckWayscriptSignature(sig, pubkey, execdata, serror);
     }
 
     bool CheckLockTime(const CScriptNum& nLockTime) const override

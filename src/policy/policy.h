@@ -60,6 +60,9 @@ inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_STACK_ITEM_SIZE{80};
  *  (bip-tapscript-c2): the largest SHRINCS signature, a stateless one, with its
  *  hash type byte (5777 + 1), so that SHRINCS signatures relay. */
 inline constexpr unsigned int MAX_STANDARD_TAPSCRIPT_C2_STACK_ITEM_SIZE{5778};
+/** The maximum size in bytes of each witness stack item in a standard Wayscript leaf: the largest
+ *  signature of a defined key type (secp256k1, secp521r1 and stateless SHRINCS) and its hash type byte. */
+inline constexpr unsigned int MAX_STANDARD_WAYSCRIPT_STACK_ITEM_SIZE{5973};
 /** The maximum size in bytes of a standard witnessScript */
 inline constexpr unsigned int MAX_STANDARD_P2WSH_SCRIPT_SIZE{3600};
 /** The maximum size of a standard ScriptSig */
@@ -107,7 +110,8 @@ inline constexpr script_verify_flags MANDATORY_SCRIPT_VERIFY_FLAGS{SCRIPT_VERIFY
                                                              SCRIPT_VERIFY_WITNESS |
                                                              SCRIPT_VERIFY_TAPROOT |
                                                              SCRIPT_VERIFY_P2MR |
-                                                             SCRIPT_VERIFY_TAPSCRIPT_C2};
+                                                             SCRIPT_VERIFY_TAPSCRIPT_C2 |
+                                                             SCRIPT_VERIFY_WAYSTONE};
 
 /**
  * Standard script verification flags that standard transactions will comply

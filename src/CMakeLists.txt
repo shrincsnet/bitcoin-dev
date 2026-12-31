@@ -81,6 +81,7 @@ add_library(bitcoin_consensus STATIC EXCLUDE_FROM_ALL
   pubkey.cpp
   script/interpreter.cpp
   script/p521.cpp
+  script/wayscript.cpp
   script/script.cpp
   script/script_error.cpp
   uint256.cpp

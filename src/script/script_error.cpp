@@ -127,6 +127,16 @@ std::string ScriptErrorString(const ScriptError serror)
             return "Empty public key in tapscript";
         case SCRIPT_ERR_P2MR_CONTROL_BIT:
             return "The lowest bit of the first byte of a P2MR control block must be set";
+        case SCRIPT_ERR_WAYSCRIPT_PUBKEY_SIZE:
+            return "Invalid Wayscript public key size for its key type";
+        case SCRIPT_ERR_WAYSCRIPT_SIG_SIZE:
+            return "Invalid Wayscript signature size for its key type";
+        case SCRIPT_ERR_WAYSCRIPT_SIG_HASHTYPE:
+            return "Invalid Wayscript signature hash type";
+        case SCRIPT_ERR_WAYSCRIPT_SIG:
+            return "Invalid Wayscript signature";
+        case SCRIPT_ERR_WAYSCRIPT_LARGE_ELEMENT:
+            return "Opcode reads or copies a stack element over 520 bytes in Wayscript";
         case SCRIPT_ERR_OP_CODESEPARATOR:
             return "Using OP_CODESEPARATOR in non-witness script";
         case SCRIPT_ERR_SIG_FINDANDDELETE:

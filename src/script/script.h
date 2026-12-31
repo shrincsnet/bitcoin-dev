@@ -87,6 +87,10 @@ inline constexpr int64_t VALIDATION_WEIGHT_SHRINCS_STATELESS{750};
 // signature and its hash type.
 inline constexpr unsigned int MAX_TAPSCRIPT_C2_ELEMENT_SIZE{6000};
 
+// The largest element of the initial stack in a Wayscript leaf (BIP-Wayscript). Pushes, and what all
+// opcodes but OP_SIZE and the signature opcodes may read or copy, stay at MAX_SCRIPT_ELEMENT_SIZE.
+inline constexpr unsigned int MAX_WAYSCRIPT_ELEMENT_SIZE{6000};
+
 // How much weight budget is added to the witness size (Tapscript only, see BIP 342).
 inline constexpr int64_t VALIDATION_WEIGHT_OFFSET{50};
 

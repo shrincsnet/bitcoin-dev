@@ -98,6 +98,7 @@ IsMineResult LegacyWalletIsMineInnerDONOTUSE(const LegacyDataSPKM& keystore, con
     case TxoutType::WITNESS_UNKNOWN:
     case TxoutType::WITNESS_V1_TAPROOT:
     case TxoutType::WITNESS_V2_P2MR:
+    case TxoutType::WITNESS_V3_WAYSTONE:
     case TxoutType::ANCHOR:
         break;
     case TxoutType::PUBKEY:

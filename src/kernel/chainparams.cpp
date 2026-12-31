@@ -95,6 +95,9 @@ void CChainParams::ApplyDeploymentOptions(const DeploymentOptions& opts)
         case Consensus::BuriedDeployment::DEPLOYMENT_HASHSTONE:
             consensus.HashstoneHeight = int{height};
             break;
+        case Consensus::BuriedDeployment::DEPLOYMENT_WAYSTONE:
+            consensus.WaystoneHeight = int{height};
+            break;
         }
     }
 
@@ -603,6 +606,7 @@ public:
         consensus.CSVHeight = 1;    // Always active unless overridden
         consensus.SegwitHeight = 0; // Always active unless overridden
         consensus.HashstoneHeight = 1; // Always active unless overridden
+        consensus.WaystoneHeight = 1; // Always active unless overridden
         consensus.MinBIP9WarningHeight = 0;
         consensus.powLimit = uint256{"7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"};
         consensus.nPowTargetTimespan = 24 * 60 * 60; // one day

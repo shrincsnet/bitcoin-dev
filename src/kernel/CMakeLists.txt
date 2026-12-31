@@ -48,6 +48,7 @@ add_library(bitcoinkernel
   ../randomenv.cpp
   ../script/interpreter.cpp
   ../script/p521.cpp
+  ../script/wayscript.cpp
   ../script/script.cpp
   ../script/script_error.cpp
   ../script/sigcache.cpp

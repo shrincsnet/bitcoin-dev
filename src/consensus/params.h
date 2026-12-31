@@ -35,8 +35,10 @@ enum BuriedDeployment : int16_t {
     // Hashstone: Pay-to-Merkle-Root outputs (BIP 360), and script leaf version 0xc2 in them and
     // in Taproot (bip-tapscript-c2), in one activation.
     DEPLOYMENT_HASHSTONE,
+    // Waystone (BitcoinWaystone/bips), in witness v3 instead of v2, with its leaf version 0xc2 (Wayscript).
+    DEPLOYMENT_WAYSTONE,
 };
-constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_HASHSTONE; }
+constexpr bool ValidDeployment(BuriedDeployment dep) { return dep <= DEPLOYMENT_WAYSTONE; }
 
 enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
@@ -116,6 +118,10 @@ struct Params {
      * at height 1; no other network deploys it by default.
      * -testactivationheight=hashstone@<height> sets the height, for example on a custom signet. */
     int HashstoneHeight{std::numeric_limits<int>::max()};
+    /** Block height at which waystone becomes active: Waystone outputs, in witness v3 instead of v2, and
+     * Wayscript. Independent of hashstone. Regtest activates it at height 1; no other network deploys
+     * it by default. -testactivationheight=waystone@<height> sets the height. */
+    int WaystoneHeight{std::numeric_limits<int>::max()};
     /** Don't warn about unknown BIP 9 activations below this height.
      * This prevents us from warning about the CSV, segwit and taproot activations. */
     int MinBIP9WarningHeight;
@@ -163,6 +169,8 @@ struct Params {
             return SegwitHeight;
         case DEPLOYMENT_HASHSTONE:
             return HashstoneHeight;
+        case DEPLOYMENT_WAYSTONE:
+            return WaystoneHeight;
         } // no default case, so the compiler can warn about missing cases
         return std::numeric_limits<int>::max();
     }
