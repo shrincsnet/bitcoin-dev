@@ -987,6 +987,11 @@ static RPCMethod getblocktemplate()
         aRules.push_back("!segwit");
         aRules.push_back("taproot");
     }
+    if (DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P521)) {
+        // P-521 is a buried deployment, so the versionbits loop below never lists it.
+        // Like taproot and hashcover, it does not change how a template is used as-is: no "!".
+        aRules.push_back("p521");
+    }
     if (consensusParams.signet_blocks) {
         // indicate to miner that they must understand signet rules
         // when attempting to mine with this template

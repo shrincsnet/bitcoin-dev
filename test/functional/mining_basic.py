@@ -196,6 +196,24 @@ class MiningTest(BitcoinTestFramework):
             # Restart node to clear mempool for the next test
             self.restart_node(0)
 
+    def test_p521_rule(self):
+        self.log.info("getblocktemplate: p521 is in the rules once the buried deployment is active")
+        node = self.nodes[0]
+        # A template is for the block after the tip, so activate two blocks ahead of it.
+        activation_height = node.getblockcount() + 2
+        self.restart_node(0, extra_args=[f"-testactivationheight=p521@{activation_height}"])
+        self.connect_nodes(0, 1)
+
+        assert_equal(node.getdeploymentinfo()["deployments"]["p521"]["active"], False)
+        assert_equal(["csv", "!segwit", "taproot"], node.getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)["rules"])
+
+        self.generate(node, 1)
+        assert_equal(node.getdeploymentinfo()["deployments"]["p521"]["active"], True)
+        assert_equal(["csv", "!segwit", "taproot", "p521"], node.getblocktemplate(NORMAL_GBT_REQUEST_PARAMS)["rules"])
+
+        self.restart_node(0)
+        self.connect_nodes(0, 1)
+
     def test_timewarp(self):
         self.log.info("Test timewarp attack mitigation (BIP94)")
         node = self.nodes[0]
@@ -561,6 +579,7 @@ class MiningTest(BitcoinTestFramework):
         assert_equal(node.submitblock(hexdata=block.serialize().hex()), 'duplicate')  # valid
 
         self.test_fees_and_sigops()
+        self.test_p521_rule()
         self.test_blockmintxfee_parameter()
         self.test_block_max_weight()
         self.test_timewarp()
