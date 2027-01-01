@@ -68,7 +68,11 @@ UniValue JSONRPCReplyObj(UniValue result, UniValue error, std::optional<UniValue
         if (jsonrpc_version == JSONRPCVersion::V1_LEGACY) reply.pushKV("result", NullUniValue);
         reply.pushKV("error", std::move(error));
     }
-    if (id.has_value()) reply.pushKV("id", std::move(id.value()));
+    if (id.has_value()) {
+        reply.pushKVEnd("id", std::move(id.value()));
+    } else if (jsonrpc_version == JSONRPCVersion::V2) {
+        reply.pushKVEnd("id", NullUniValue);
+    }
     return reply;
 }
 

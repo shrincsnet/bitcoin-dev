@@ -6,6 +6,8 @@
 #include <interfaces/chain.h>
 #include <node/context.h>
 #include <rpc/blockchain.h>
+#include <rpc/protocol.h>
+#include <rpc/request.h>
 #include <rpc/client.h>
 #include <rpc/server.h>
 #include <rpc/util.h>
@@ -674,6 +676,31 @@ BOOST_AUTO_TEST_CASE(rpc_arg_helper)
         };
     CheckRpc(params, UniValue{JSON(R"([5, "hello", null, null, null, null, null])")}, check_positional);
     CheckRpc(params, UniValue{JSON(R"([5, "hello", 4, "test", true, 1.23, "world"])")}, check_positional);
+}
+
+BOOST_AUTO_TEST_CASE(jsonrpc_reply_v2_id_field_present_test)
+{
+    // JSON-RPC 2.0 replies must carry an "id" member; null when the request had no determinable id.
+    const UniValue err = JSONRPCError(RPC_INVALID_REQUEST, "Missing method");
+    const UniValue r_nullopt = JSONRPCReplyObj(NullUniValue, err, std::nullopt, JSONRPCVersion::V2);
+    BOOST_CHECK(r_nullopt.exists("id"));
+    BOOST_CHECK(r_nullopt.find_value("id").isNull());
+    BOOST_CHECK(r_nullopt.exists("error"));
+    BOOST_CHECK(!r_nullopt.exists("result"));
+
+    const UniValue r_vnull = JSONRPCReplyObj(NullUniValue, err, NullUniValue, JSONRPCVersion::V2);
+    BOOST_CHECK(r_vnull.exists("id"));
+    BOOST_CHECK(r_vnull.find_value("id").isNull());
+
+    UniValue sid;
+    sid.setStr("req-1");
+    const UniValue r_str = JSONRPCReplyObj(NullUniValue, err, sid, JSONRPCVersion::V2);
+    BOOST_CHECK(r_str.exists("id"));
+    BOOST_CHECK_EQUAL(r_str.find_value("id").get_str(), "req-1");
+
+    // V1 legacy behavior for nullopt id remains unchanged (no id field added).
+    const UniValue r_v1 = JSONRPCReplyObj(NullUniValue, err, std::nullopt, JSONRPCVersion::V1_LEGACY);
+    BOOST_CHECK(!r_v1.exists("id"));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
